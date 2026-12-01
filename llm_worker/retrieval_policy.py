@@ -7,27 +7,32 @@ FEATURE_RULES = {
 }
 
 
-def applicability(ctx):
-    from .local_integration import canonical_features, FEATURE_ALIASES, project_evidence
-    features = canonical_features(ctx.get('features'))
-    evidence = project_evidence(ctx)
+def supports_weekly_count(count):
+    """PB-11 requires positive recorded history; PB-12 covers an empty window."""
+    return type(count) in (int, float) and count > 0
+
+
+def applicability(ctx, *, evidence=None):
+    from .local_integration import FEATURE_ALIASES, project_evidence
+    if evidence is None:
+        evidence = project_evidence(ctx)
     known = {k.removeprefix('EV-FEATURE-') for k in evidence if k.startswith('EV-FEATURE-')}
     explained = {FEATURE_ALIASES.get(e['feature'], e['feature']) for e in ctx.get('explanations', [])}
-    count = features.get('txn_count_24h', 0) or 0
-    count7 = features.get('trans_count_7d', 0) or 0
+    count = evidence.get('EV-FEATURE-txn_count_24h', {}).get('value', 0)
+    count7 = evidence.get('EV-FEATURE-trans_count_7d', {}).get('value', 0)
     priorities = {}
     for rule, feature in FEATURE_RULES.items():
-        if feature in known:
+        if feature in known and (rule != 'PB-11' or supports_weekly_count(count7)):
             priorities[rule] = 4 if feature in explained else 1
     if count <= 0:
         priorities['PB-06'] = 3
     elif 'EV-BASELINE-GAP' in evidence:
         priorities['PB-07'] = 3
-    if 'trans_count_7d' in features and count7 <= 0:
+    if 'trans_count_7d' in known and count7 <= 0:
         priorities['PB-12'] = 3
     if 'EV-BASELINE-7D-GAP' in evidence:
         priorities['PB-13'] = 3
-    if 'trans_count_7d' in features and (count <= 0 < count7 or 'EV-BASELINE-GAP' in evidence):
+    if 'trans_count_7d' in known and (count <= 0 < count7 or 'EV-BASELINE-GAP' in evidence):
         priorities['PB-24'] = 2
     if 'EV-CATEGORY' in evidence:
         priorities['PB-20'] = 1
@@ -52,19 +57,22 @@ def applicability(ctx):
     return priorities
 
 
-def required_review_rules(ctx):
+def required_review_rules(ctx, *, evidence=None):
     """Require data repair when the main maximum-ratio signal has no baseline."""
     from .local_integration import project_evidence
     explained = {e['feature'] for e in ctx.get('explanations', [])}
     if ('amt_to_max_7d_ratio' in explained and
-            'EV-MAX-7D-GAP' in project_evidence(ctx)):
+            'EV-MAX-7D-GAP' in (evidence if evidence is not None else project_evidence(ctx))):
         return {'PB-28'}
     return set()
 
 
-def rank_applicable(ranked, ctx):
-    priorities = applicability(ctx)
-    for rule in required_review_rules(ctx):
+def rank_applicable(ranked, ctx, *, evidence=None):
+    from .local_integration import project_evidence
+    if evidence is None:
+        evidence = project_evidence(ctx)
+    priorities = applicability(ctx, evidence=evidence)
+    for rule in required_review_rules(ctx, evidence=evidence):
         priorities[rule] = 5
     allowed = [c for c in ranked if c['rule_code'] in priorities]
     return sorted(allowed, key=lambda c: -priorities[c['rule_code']])

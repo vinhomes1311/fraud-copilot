@@ -49,7 +49,8 @@ async def generate(ctx, rules, client_type=OllamaClient):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('client_type', [OllamaClient, APIClient])
-async def test_hour_and_empty_history_are_case_facts_for_both_backends(client_type):
+async def test_hour_and_empty_history_are_case_facts_for_both_backends(client_type, monkeypatch):
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     ctx = context()
     before = copy.deepcopy(ctx)
     result = await generate(ctx, ['PB-19', 'PB-06', 'PB-12'], client_type)

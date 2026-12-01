@@ -52,6 +52,9 @@ async def eventually(operation, predicate, description, timeout=12):
 @pytest.mark.parametrize('provider', ['stub', 'api'])
 @pytest.mark.asyncio
 async def test_entire_workflow(monkeypatch, provider):
+    # Lifespan replaces these globals. Restore them after the disposable pools close.
+    for name, resource in vars(state).items():
+        monkeypatch.setattr(state, name, resource)
     db_url = os.environ['FRAUD_TEST_DB_URL']
     redis_url = os.environ['FRAUD_TEST_REDIS_URL']
     prefix = 'workflow_' + uuid4().hex
@@ -102,6 +105,7 @@ async def test_entire_workflow(monkeypatch, provider):
     monkeypatch.setenv('LLM_RETRIEVER', 'playbook')
     monkeypatch.setenv('LLM_API_BASE_URL', 'https://offline-provider.example/v1')
     monkeypatch.setenv('LLM_API_MODEL', 'offline-workflow-model')
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     monkeypatch.setenv('LLM_API_KEY', 'synthetic-api-key')
     monkeypatch.setenv('LLM_API_REASONING_EFFORT', '')
     captured = []

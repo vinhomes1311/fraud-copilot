@@ -36,6 +36,7 @@ def test_default_only_plans_without_key_or_transport(monkeypatch, capsys):
 
 
 def test_mock_both_transports_receive_same_case_playbook_and_cap(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     output = tmp_path / 'report'
     original = bench.mock_response
     requests = []
@@ -80,6 +81,7 @@ def test_mock_both_transports_receive_same_case_playbook_and_cap(tmp_path, monke
 
 
 def test_generation_freezes_applicable_context_per_case_for_both_models(tmp_path, monkeypatch):
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     original_retrieve = bench.retrieve_context
     original_reply = bench.mock_response
     retrieval_calls = []
@@ -368,6 +370,7 @@ def test_case_ids_are_unique_and_context_is_validated(tmp_path):
 
 
 def test_rag_llm_times_semantic_retrieval_for_both_providers(tmp_path, monkeypatch):
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     original = bench.mock_response
     requests = []
     def capture(request):

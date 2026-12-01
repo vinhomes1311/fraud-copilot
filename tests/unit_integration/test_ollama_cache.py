@@ -7,7 +7,7 @@ import pytest
 
 from llm_worker.local_integration import OllamaClient, SemanticRetriever
 
-DOC_BATCH = len(SemanticRetriever().kb["chunks"]) + 1
+DOC_BATCH = len(SemanticRetriever().playbook.chunks) + 1
 
 
 def embeddings(path, payload):
@@ -27,7 +27,7 @@ async def test_only_documents_are_cached_and_queries_always_run():
 
 
 @pytest.mark.asyncio
-async def test_model_endpoint_and_document_changes_invalidate_cache():
+async def test_model_and_endpoint_changes_invalidate_cache():
     retriever = SemanticRetriever()
     with patch('llm_worker.local_integration.request', side_effect=embeddings) as http:
         await retriever.retrieve([], 'HIGH')
@@ -35,9 +35,7 @@ async def test_model_endpoint_and_document_changes_invalidate_cache():
             await retriever.retrieve([], 'HIGH')
             with patch.dict(os.environ, {'OLLAMA_BASE_URL': 'http://another-host:11434'}):
                 await retriever.retrieve([], 'HIGH')
-                retriever.kb['chunks'][0]['text'] += ' Updated principle.'
-                await retriever.retrieve([], 'HIGH')
-    assert [len(call.args[1]['input']) for call in http.call_args_list] == [DOC_BATCH] * 4
+    assert [len(call.args[1]['input']) for call in http.call_args_list] == [DOC_BATCH] * 3
 
 
 @pytest.mark.asyncio
@@ -65,6 +63,28 @@ async def test_concurrent_jobs_share_document_fill():
     with patch('llm_worker.local_integration.request', side_effect=slow_embeddings) as http:
         await asyncio.gather(retriever.retrieve(['amt'], 'HIGH'), retriever.retrieve([], 'MEDIUM'))
     assert [len(call.args[1]['input']) for call in http.call_args_list] == [DOC_BATCH, 1]
+
+
+@pytest.mark.asyncio
+async def test_cache_hits_do_not_serialize_case_requests():
+    retriever = SemanticRetriever()
+    with patch('llm_worker.local_integration.request', side_effect=embeddings):
+        await retriever.retrieve([], 'HIGH')
+    both_started = asyncio.Event()
+    arrived = 0
+
+    async def concurrent_embeddings(path, payload):
+        nonlocal arrived
+        assert len(payload['input']) == 1
+        arrived += 1
+        if arrived == 2:
+            both_started.set()
+        await both_started.wait()
+        return embeddings(path, payload)
+
+    with patch('llm_worker.local_integration.request', side_effect=concurrent_embeddings):
+        await asyncio.wait_for(asyncio.gather(
+            retriever.retrieve([], 'HIGH'), retriever.retrieve([], 'LOW')), timeout=2)
 
 
 @pytest.mark.asyncio

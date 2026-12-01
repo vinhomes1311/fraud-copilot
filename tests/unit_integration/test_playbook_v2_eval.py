@@ -39,6 +39,18 @@ def test_partial_group_match_does_not_count_as_strict_success():
     assert score_case(case,row)['group_coverage'] == 0
 
 
+def test_weekly_count_rule_is_inapplicable_with_recorded_zero():
+    case = {
+        'id': 'empty-week', 'context': {'features': {'trans_count_7d': 0}},
+        'reference_groups': [['PB-12']],
+    }
+    row = {'ok': True, 'repeat': 0, 'checklist_rules': ['PB-11', 'PB-12']}
+    score = score_case(case, row)
+    assert score['group_coverage'] == 1
+    assert score['inapplicable_selected'] == ['PB-11']
+    assert not score['strict_pass']
+
+
 def test_references_cannot_change_after_run_and_skipped_calls_count():
     cases = fixtures()[:1]
     report = {'cases_sha256':hashlib.sha256(json.dumps(cases,sort_keys=True).encode()).hexdigest(),
