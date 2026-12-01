@@ -84,6 +84,22 @@ def test_explanation_value_formatting():
 
 
 
+def test_served_model_scores_on_one_thread(monkeypatch):
+    # Training uses every core (n_jobs=-1); one row per call is faster on one.
+    from unittest.mock import MagicMock
+    from scoring_worker.pipeline import inference
+
+    model = MagicMock()
+    artifact = {"pipeline": MagicMock(named_steps={"model": model}), "model_version": "v1"}
+    monkeypatch.setattr(inference, "load_artifact", lambda path: artifact)
+    inference._artifact.cache_clear()
+    try:
+        assert inference.warm_up() == "v1"
+        model.set_params.assert_called_once_with(n_jobs=1)
+    finally:
+        inference._artifact.cache_clear()
+
+
 def test_inference_predict_with_artifact():
     from ml_pipeline.model import load_artifact
 

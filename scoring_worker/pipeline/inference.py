@@ -14,7 +14,17 @@ from ml_pipeline.model import load_artifact
 
 @lru_cache(maxsize=1)
 def _artifact() -> dict:
-    return load_artifact(get_settings().model_artifact_path)
+    artifact = load_artifact(get_settings().model_artifact_path)
+    # n_jobs=-1 (mọi nhân CPU) chỉ có lợi khi train trên hàng triệu dòng. Lúc phục vụ
+    # mỗi lần chỉ chấm 1 giao dịch, chia việc cho 20 luồng tốn hơn chính phần tính
+    # (đo được ~40 ms so với 0.2 ms). Chỉ đổi số luồng, điểm số không đổi.
+    artifact["pipeline"].named_steps["model"].set_params(n_jobs=1)
+    return artifact
+
+
+def warm_up() -> str:
+    """Nạp model trước khi có job, để các luồng chấm điểm không cùng nạp một lúc."""
+    return str(_artifact()["model_version"])
 
 
 def predict(features: dict[str, float | str | None]) -> ScoringOutput:

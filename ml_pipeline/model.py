@@ -46,7 +46,7 @@ DEFAULT_XGBOOST_PARAMS = {
     "min_child_weight": 1,
     "reg_lambda": 1.0,
     "tree_method": "hist",
-    "n_jobs": -1,
+    "n_jobs": 1,
     "random_state": 42,
     "early_stopping_rounds": 100,
     "device": "cpu",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -165,6 +166,28 @@ async def test_injected_latency_counts_in_scoring_latency_and_data_version_is_st
     assert scoring_insert[10] >= 30  # latency_ms includes the injected delay
     audit = next(c.args for c in conn.execute.call_args_list if "audit_log" in c.args[0])
     assert audit[5]["data_version"] == "fraudTest.csv@sha256:abc"
+
+
+@pytest.mark.asyncio
+async def test_predict_runs_off_the_event_loop(monkeypatch):
+    # The worker runs ML_CONCURRENCY jobs on one event loop; a predict() that
+    # held the loop would stall every other job while it computed.
+    _settings(monkeypatch)
+    processor, _ = _processor(monkeypatch, faults.FaultProvider(FakeRedis(), ttl_s=0))
+    started, release = threading.Event(), threading.Event()
+
+    def slow_predict(features):
+        started.set()
+        release.wait(2)
+        return ScoringOutput(raw_model_score=0.001, calibrated_prob=0.001,
+                             model_version="m1", explanations=[])
+
+    monkeypatch.setattr(scoring, "predict", slow_predict)
+    job = asyncio.create_task(processor.handle(_envelope()))
+    assert await asyncio.to_thread(started.wait, 2)
+    assert not job.done()  # the loop is still free while predict is busy
+    release.set()
+    await job
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,8 @@ scrape_configs:
     metrics_path: /metrics/
     static_configs: [{targets: ["analyst-api:8000"]}]
   - job_name: scoring-worker
-    static_configs: [{targets: ["scoring-worker:9101"]}]
+    # DNS lookup returns every replica (docker compose --scale scoring-worker=N).
+    dns_sd_configs: [{names: ["scoring-worker"], type: A, port: 9101}]
   - job_name: llm-worker
     static_configs: [{targets: ["llm-worker:9102"]}]
   - job_name: model-service
