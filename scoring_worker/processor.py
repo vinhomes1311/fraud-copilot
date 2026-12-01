@@ -68,7 +68,9 @@ class ScoringProcessor:
             # Injected latency/failures (simulator) count as inference time; a
             # failure is retried and ends in MANUAL_FALLBACK_UNSCORED, never Low.
             await self.faults.inject()
-            pred = predict(features)
+            # predict() là tính toán thuần (không có await). Chạy thẳng trên event loop
+            # thì các job khác phải đứng chờ, nên đẩy sang luồng phụ.
+            pred = await asyncio.to_thread(predict, features)
         cfg = await self.thresholds.get()
         level = route(pred.calibrated_prob, cfg)
         latency_ms = (time.perf_counter() - t0) * 1000

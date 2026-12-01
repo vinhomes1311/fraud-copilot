@@ -114,7 +114,8 @@ def feature_contributions(artifact: dict[str, Any], frame: pd.DataFrame) -> tupl
     best_iteration = getattr(estimator, "best_iteration", None)
     iteration_range = (0, int(best_iteration) + 1) if best_iteration is not None else (0, 0)
     contributions = estimator.get_booster().predict(
-        xgb.DMatrix(preprocessor.transform(frame)), pred_contribs=True, iteration_range=iteration_range
+        xgb.DMatrix(preprocessor.transform(frame), nthread=estimator.n_jobs),
+        pred_contribs=True, iteration_range=iteration_range,
     )[0]
     grouped: dict[str, float] = {}
     for name, contribution in zip(names, contributions[:-1]):

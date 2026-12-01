@@ -80,6 +80,11 @@ services:
       MODEL_ARTIFACT_PATH: ${MODEL_ARTIFACT_PATH:-/app/data/models/fraud_xgboost.joblib}
     volumes:
       - ./data:/app/data
+    # Measured on a dev laptop (scoring p95): 1 worker ~170 ms at 10 TPS,
+    # 2 workers ~110 ms at 10 and 20 TPS, 3 workers no better. Override with
+    # docker compose up --scale scoring-worker=N.
+    deploy:
+      replicas: 2
 
   model-service:
     <<: *python-service
