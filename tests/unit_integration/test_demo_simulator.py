@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 from contextlib import asynccontextmanager
 
@@ -116,6 +117,40 @@ class FakeQueue:
     def __init__(self, name):
         self.ready = f"{name}:ready"
         self.processing = f"{name}:processing"
+
+
+@pytest.mark.asyncio
+async def test_read_batch_retries_transient_io_error(monkeypatch):
+    attempts = 0
+
+    def read_batch(_offset, _batch_size):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError(errno.EIO, "temporary I/O error")
+        return [{"trans_num": "transaction-1"}]
+
+    monkeypatch.setattr(demo, "_read_batch", read_batch)
+
+    assert await demo._read_batch_with_retry(0, 1) == [{"trans_num": "transaction-1"}]
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_read_batch_propagates_persistent_io_error(monkeypatch):
+    attempts = 0
+
+    def read_batch(_offset, _batch_size):
+        nonlocal attempts
+        attempts += 1
+        raise OSError(errno.EIO, "persistent I/O error")
+
+    monkeypatch.setattr(demo, "_read_batch", read_batch)
+
+    with pytest.raises(OSError, match="persistent I/O error"):
+        await demo._read_batch_with_retry(0, 1)
+    assert attempts == 3
+
 
 @pytest.mark.asyncio
 async def test_simulator_controls_share_state_and_preserve_progress():

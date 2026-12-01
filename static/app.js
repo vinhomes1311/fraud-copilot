@@ -140,7 +140,7 @@ async function api(path, options = {}) {
     localStorage.removeItem("fraud_token");
     state.token = null;
     showLogin();
-    showToast("Phiên đăng nhập hết hạn, vui lòng đăng nhập lại");
+    showToast("Your session has expired. Please sign in again.");
   }
   if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.detail || `Request failed (${response.status})`); }
   return response.status === 204 ? null : response.json();
@@ -1229,8 +1229,10 @@ function applySimulatorState(simulator, broadcast = true) {
   localStorage.setItem("fraud_simulator_tps", String(state.simulatorTps));
   if (!state.simulatorTpsInputDirty) $("#simulator-tps").value = String(state.simulatorTps);
   if (wasRunning !== state.simulatorRunning) setSimulatorRunning(state.simulatorRunning);
+  const simulatorError = $("#simulator-error");
+  simulatorError.textContent = state.simulatorError ? `Simulator stopped: ${state.simulatorError}` : "";
+  simulatorError.classList.toggle("hidden", !state.simulatorError);
   if (state.simulatorError && state.simulatorError !== state.simulatorSyncError) {
-    showToast(`Simulator stopped: ${state.simulatorError}`);
     state.simulatorSyncError = state.simulatorError;
   }
   if (state.testOffset !== previousOffset && Date.now() - state.lastSimulatorViewRefresh >= 3000) {
@@ -1375,10 +1377,10 @@ function closeDetail(useHistory = true) {
 function setAuthMode(mode) {
   state.authMode = mode;
   const register = mode === "register";
-  $("#auth-subtitle").textContent = register ? "Tạo tài khoản để tham gia quy trình điều tra." : "Đăng nhập để tiếp tục tới không gian điều tra rủi ro.";
-  $("#login-card-title").textContent = register ? "Tạo tài khoản" : "Chào mừng trở lại";
-  $("#login-form").querySelector("button[type=submit]").innerHTML = register ? "Tạo tài khoản <span>→</span>" : "Đăng nhập <span>→</span>";
-  $("#auth-switch").textContent = register ? "Đã có tài khoản? Đăng nhập" : "Chưa có tài khoản? Tạo tài khoản";
+  $("#auth-subtitle").textContent = register ? "Create an account to join the investigation workflow." : "Sign in to continue to the risk investigation workspace.";
+  $("#login-card-title").textContent = register ? "Create account" : "Welcome back";
+  $("#login-form").querySelector("button[type=submit]").innerHTML = register ? "Create account <span>→</span>" : "Sign in <span>→</span>";
+  $("#auth-switch").textContent = register ? "Already have an account? Sign in" : "Don't have an account? Create account";
   $("#login-hint").classList.toggle("hidden", register);
   $("#forgot-password").classList.toggle("hidden", register);
   $("#google-login").classList.toggle("hidden", register);
@@ -1391,9 +1393,9 @@ function setAuthMode(mode) {
 $("#auth-switch").addEventListener("click", () => setAuthMode(state.authMode === "login" ? "register" : "login"));
 $("#google-login").addEventListener("click", () => { window.location.href = "/api/v1/auth/google"; });
 $("#forgot-password").addEventListener("click", async () => {
-  const email = prompt("Nhập email đã đăng ký:");
+  const email = prompt("Enter your registered email:");
   if (!email) return;
-  try { const result = await fetch("/api/v1/auth/forgot-password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) }); const body = await result.json(); if (!result.ok) throw new Error(body.detail || "Không thể gửi email"); showToast(body.message); } catch (error) { showToast(error.message); }
+  try { const result = await fetch("/api/v1/auth/forgot-password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) }); const body = await result.json(); if (!result.ok) throw new Error(body.detail || "Could not send email"); showToast(body.message); } catch (error) { showToast(error.message); }
 });
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -1402,13 +1404,13 @@ $("#login-form").addEventListener("submit", async (event) => {
     const endpoint = registering ? "/api/v1/auth/register" : "/api/v1/auth/login";
     const result = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
     const body = await result.json();
-    if (!result.ok) throw new Error(body.detail || "Không thể xác thực");
+    if (!result.ok) throw new Error(body.detail || "Authentication failed");
     state.token = body.access_token;
     localStorage.setItem("fraud_token", state.token);
     state.user = { username: data.username.trim().toLowerCase(), role: body.role };
     await loadFaultLabConfig();
     if (registering) {
-      showToast("Tài khoản đã được tạo thành công");
+      showToast("Account created successfully");
       $("#login-form").elements.password.value = "";
       setAuthMode("login");
     }
@@ -1427,26 +1429,26 @@ $("#login-form").addEventListener("submit", async (event) => {
     showToast(error.message);
   }
 });
-function updateUser() { const name = state.user?.username || "Chuyên viên"; const role = state.user?.role === "risk_lead" ? "Trưởng nhóm rủi ro" : "Chuyên viên phân tích rủi ro"; $("#user-name").textContent = name; $("#user-avatar").textContent = name[0].toUpperCase(); $("#user-role").textContent = role; }
+function updateUser() { const name = state.user?.username || "Analyst"; const role = state.user?.role === "risk_lead" ? "Risk Lead" : state.user?.role === "admin" ? "Administrator" : "Risk Analyst"; $("#user-name").textContent = name; $("#user-avatar").textContent = name[0].toUpperCase(); $("#user-role").textContent = role; }
 function renderProfile(profile) {
   const displayName = profile.display_name || profile.username;
   const roleLabels = {
-    analyst: "Chuyên viên phân tích rủi ro",
-    risk_lead: "Trưởng nhóm rủi ro",
-    admin: "Quản trị viên",
+    analyst: "Risk Analyst",
+    risk_lead: "Risk Lead",
+    admin: "Administrator",
   };
   $("#profile-title").textContent = displayName;
   $("#profile-username").textContent = `@${profile.username}`;
   $("#profile-role").textContent = roleLabels[profile.role] || titleCase(profile.role);
   $("#profile-avatar").textContent = displayName.charAt(0).toUpperCase();
-  $("#profile-cases-reviewed").textContent = Number(profile.cases_reviewed || 0).toLocaleString("vi-VN");
-  $("#profile-active-streak").textContent = Number(profile.active_day_streak || 0).toLocaleString("vi-VN");
-  $("#profile-active-days").textContent = Number(profile.active_days || 0).toLocaleString("vi-VN");
+  $("#profile-cases-reviewed").textContent = Number(profile.cases_reviewed || 0).toLocaleString("en-US");
+  $("#profile-active-streak").textContent = Number(profile.active_day_streak || 0).toLocaleString("en-US");
+  $("#profile-active-days").textContent = Number(profile.active_days || 0).toLocaleString("en-US");
   $("#profile-badges").innerHTML = profile.badges.map((badge) => {
     const target = Math.max(1, Number(badge.target) || 1);
     const progress = Math.max(0, Math.min(target, Number(badge.progress) || 0));
     const percentage = Math.round(progress / target * 100);
-    const status = badge.earned ? "Đã đạt" : "Đang tích lũy";
+    const status = badge.earned ? "Earned" : "In progress";
     return `<article class="profile-badge ${badge.earned ? "earned" : "locked"}">
       <span class="profile-medal" aria-hidden="true">${badge.earned ? "★" : "☆"}</span>
       <div class="profile-badge-details">
@@ -1455,7 +1457,7 @@ function renderProfile(profile) {
         <div class="profile-progress" role="progressbar" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="${target}" aria-label="${escapeHtml(badge.name)}">
           <span style="width:${percentage}%"></span>
         </div>
-        <small>${progress.toLocaleString("vi-VN")} / ${target.toLocaleString("vi-VN")} hồ sơ</small>
+        <small>${progress.toLocaleString("en-US")} / ${target.toLocaleString("en-US")} cases</small>
       </div>
     </article>`;
   }).join("");
@@ -1463,11 +1465,19 @@ function renderProfile(profile) {
 async function openProfile() {
   const dialog = $("#profile-dialog");
   dialog.showModal();
-  $("#profile-badges").innerHTML = `<p class="profile-loading">Đang tải hồ sơ...</p>`;
+  $("#profile-close").setAttribute("aria-label", "Close profile");
+  document.querySelector("#profile-dialog .profile-eyebrow").textContent = "RISK OPERATIONS PROFILE";
+  $("#profile-badges").closest(".profile-badges").setAttribute("aria-live", "polite");
+  document.querySelector("#profile-dialog .profile-badge-caption").textContent = "Earned through completed cases";
+  document.querySelector("#profile-dialog .profile-badges-heading h3").textContent = "Badges";
+  $("#profile-cases-reviewed").nextElementSibling.textContent = "Cases reviewed";
+  $("#profile-active-streak").nextElementSibling.textContent = "Current active streak";
+  $("#profile-active-days").nextElementSibling.textContent = "Total active days";
+  $("#profile-badges").innerHTML = `<p class="profile-loading">Loading profile...</p>`;
   try {
     renderProfile(await api("/auth/profile"));
   } catch (error) {
-    $("#profile-badges").innerHTML = `<p class="profile-loading">Không tải được hồ sơ: ${escapeHtml(error.message)}</p>`;
+    $("#profile-badges").innerHTML = `<p class="profile-loading">Could not load profile: ${escapeHtml(error.message)}</p>`;
   }
 }
 $("#account-button").addEventListener("click", openProfile);

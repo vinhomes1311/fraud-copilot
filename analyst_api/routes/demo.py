@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import errno
 import json
 import logging
 import secrets
@@ -95,7 +96,7 @@ async def _enqueue_test_batch(batch_size: int, offset: int) -> dict[str, int | b
         if existing is not None and existing["total"] == 0:
             offset = 0
 
-    rows = await asyncio.to_thread(_read_batch, offset, batch_size)
+    rows = await _read_batch_with_retry(offset, batch_size)
     data_version = await asyncio.to_thread(file_data_version, DATASET_PATH)
     queued = 0
     skipped = 0
@@ -504,6 +505,21 @@ def _read_batch(offset: int, batch_size: int) -> list[dict[str, object]]:
                     row[key] = cast(row[key])  # type: ignore[arg-type]
             rows.append(row)
     return rows
+
+
+async def _read_batch_with_retry(offset: int, batch_size: int) -> list[dict[str, object]]:
+    for attempt in range(3):
+        try:
+            return await asyncio.to_thread(_read_batch, offset, batch_size)
+        except OSError as error:
+            if error.errno != errno.EIO or attempt == 2:
+                raise
+            logger.warning(
+                "Transient I/O error reading demo dataset; retrying",
+                extra={"ctx": {"attempt": attempt + 1}},
+            )
+            await asyncio.sleep(0.25 * (attempt + 1))
+    raise RuntimeError("Demo dataset read retry loop exited unexpectedly")
 
 
 def _queued_demo_transaction_ids(jobs: list[str]) -> set[str]:
