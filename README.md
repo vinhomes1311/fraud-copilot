@@ -510,6 +510,29 @@ python -m simulator.replay --csv data/fraudTrain.csv --tps 10 \
 | `--ml-latency-ms` | `0` | Độ trễ giả lập thêm vào bước ML inference |
 | `--ml-fault-drain-s` | `5` | Chờ bao lâu sau khi gửi xong mới tắt tiêm lỗi ML |
 | `--keep-ml-faults` | tắt | Giữ cấu hình lỗi ML sau khi chạy xong |
+| `--history-csv` | không có | CSV lịch sử nạp thẳng vào DB trước khi replay (lặp lại được) |
+| `--history-days` | `7` | Số ngày lịch sử nạp trước giao dịch đầu tiên |
+| `--db-url` | `DB_WRITE_URL` | DB để nạp lịch sử |
+
+### Nạp sẵn lịch sử thẻ
+
+Lúc train, feature lịch sử (`trans_count_7d`, `time_since_last_trans_sec`, …) tính
+trên toàn bộ quá khứ của thẻ. Replay vào DB trống thì mọi thẻ trông như thẻ mới
+và tỉ lệ review tăng vọt. `--history-csv` ghi vào bảng `transactions` mọi giao
+dịch trong 7 ngày trước giao dịch đầu tiên, cộng giao dịch gần nhất trước đó của
+mỗi thẻ. Các dòng này không được chấm điểm và không tạo case
+(`trace_id = history-preload`, `data_version = history:<file>`).
+
+```bash
+python -m simulator.replay --csv data/fraudTest.csv --limit 2000 \
+  --history-csv data/fraudTrain.csv --history-csv data/fraudTest.csv
+# hoặc nạp riêng, không replay:
+python -m simulator.history --history-csv data/fraudTrain.csv --history-csv data/fraudTest.csv \
+  --replay-csv data/fraudTest.csv
+```
+
+Việc nạp chạy trên máy host và ghi thẳng vào Postgres (mặc định qua
+`localhost:6432`), nên `PII_SALT` phải giống của scoring-worker để mã thẻ khớp nhau.
 
 ### Tiêm lỗi dịch vụ ML
 

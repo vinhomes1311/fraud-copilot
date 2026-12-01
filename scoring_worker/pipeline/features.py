@@ -32,7 +32,10 @@ async def compute_features(db: Database, tx: TransactionValidated, account_hash_
                COALESCE(avg((payload_masked->>'amt')::float), 0) AS avg_amt_7d,
                COALESCE(stddev_samp((payload_masked->>'amt')::float), 0) AS std_amt_7d,
                COALESCE(max((payload_masked->>'amt')::float), 0) AS max_amt_7d,
-               max(txn_time) AS last_txn_time
+               -- Không giới hạn 7 ngày: lúc train, khoảng cách tới giao dịch trước
+               -- tính trên toàn bộ lịch sử thẻ (groupby().diff()).
+               (SELECT max(txn_time) FROM transactions
+                 WHERE account_hash_id = $1 AND txn_time < $2::timestamptz) AS last_txn_time
            FROM transactions
            WHERE account_hash_id = $1 AND txn_time < $2::timestamptz
              AND txn_time >= $2::timestamptz - interval '7 days'""",
