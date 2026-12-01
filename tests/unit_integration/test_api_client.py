@@ -1,5 +1,6 @@
 from benchmarks.mock_llm import explanatory_selection
 import copy
+import hashlib
 import json
 import os
 import unittest
@@ -85,6 +86,31 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('PRIVATE', result.brief.summary)
         self.assertNotIn('Checklist actions are team proposals', result.brief.summary)
         check_grounding(result.brief, self.chunks)
+
+    async def test_haiku_default_and_shared_transport(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            option = requests[-1]['response_format']['json_schema']['schema']['properties']['checklist_option']['enum'][0]
+            reply = self.reply()
+            reply['choices'][0]['message']['content'] = json.dumps({'checklist_option': option})
+            return httpx.Response(200, json=reply)
+
+        with patch.dict(os.environ, {'LLM_API_MODEL': 'claude-haiku-5-5', 'LLM_API_BRIEF_MODE': ''}):
+            chunks = await ApprovedPlaybookRetriever().retrieve_context(self.ctx)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as pool:
+                client = APIClient(http=pool)
+                self.assertEqual(client.brief_mode, 'grounded_selection')
+                for _ in range(2):
+                    result = await client.generate(self.ctx, chunks)
+                    self.assertFalse(pool.is_closed)
+                    self.assertEqual(result.brief.rationale_origin, 'renderer')
+                    digest = hashlib.sha256(requests[-1]['messages'][0]['content'].encode()).hexdigest()
+                    self.assertTrue(result.prompt_version.endswith(digest))
+            self.assertEqual(len(requests), 2)
+            with patch.dict(os.environ, {'LLM_API_BRIEF_MODE': 'explained'}):
+                self.assertEqual(APIClient().brief_mode, 'explained')
 
     def test_online_defaults_require_only_key(self):
         with patch.dict(os.environ, {'LLM_API_KEY': 'SECRET-KEY'}, clear=True):

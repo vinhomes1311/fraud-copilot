@@ -5,6 +5,8 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from .playbook import PlaybookSnapshot, load_snapshot
+
 
 class Chunk(BaseModel):
     section_id: str
@@ -40,22 +42,21 @@ class StubRetriever:
 
 class ApprovedPlaybookRetriever:
     """Rank the full approved playbook by known feature terms; no embeddings."""
-    async def retrieve_context(self, ctx, top_k=5):
+    def __init__(self, playbook: PlaybookSnapshot | None = None):
         from .local_integration import KB_PATH
+        self.playbook = playbook if playbook is not None else load_snapshot(KB_PATH)
+
+    async def retrieve_context(self, ctx, top_k=5):
         from .retrieval_policy import rank_applicable
-        from copilot.v2.knowledge import load
-        chunks = rank_applicable(load(KB_PATH)['chunks'], ctx)
+        chunks = rank_applicable(self.playbook.chunks, ctx)
         return [Chunk(section_id=c['section_id'], rule_code=c['rule_code'], text=c['text'])
                 for c in chunks[:top_k]]
 
     async def retrieve(self, signals, risk_level, top_k=5):
-        from .local_integration import KB_PATH
-        from copilot.v2.knowledge import load
         from .local_integration import FEATURE_ALIASES, FEATURE_DESCRIPTIONS
         names = {FEATURE_ALIASES.get(s, s) for s in signals}
         names &= set(FEATURE_DESCRIPTIONS)
-        chunks = load(KB_PATH)['chunks']
-        ranked = sorted(chunks, key=lambda c: (-sum(name in c['text'] for name in names), c['id']))
+        ranked = sorted(self.playbook.chunks, key=lambda c: (-sum(name in c['text'] for name in names), c['id']))
         return [Chunk(section_id=c['section_id'], rule_code=c['rule_code'], text=c['text'])
                 for c in ranked[:top_k]]
 
@@ -67,15 +68,11 @@ def playbook_version(retriever) -> str:
     """Identify the knowledge base behind a retriever (FR-08 traceability)."""
     if isinstance(retriever, StubRetriever):
         return STUB_PLAYBOOK_VERSION
-    import hashlib
-    import json
     from .local_integration import KB_PATH
-    raw = KB_PATH.read_bytes()
-    kb = json.loads(raw)
-    return f"{kb['document_id']}@{kb['version']}#sha256:{hashlib.sha256(raw).hexdigest()[:12]}"
+    return (getattr(retriever, 'playbook', None) or load_snapshot(KB_PATH)).version
 
 
-def get_retriever() -> Retriever:
+def get_retriever(*, playbook=None, http=None) -> Retriever:
     import os
     from fraud_common.config import get_settings
     provider = get_settings().llm_provider
@@ -86,7 +83,7 @@ def get_retriever() -> Retriever:
     mode = os.getenv('LLM_RETRIEVER') or ('playbook' if provider == 'api' else 'ollama')
     if mode == 'ollama':
         from .local_integration import SemanticRetriever
-        return SemanticRetriever()
+        return SemanticRetriever(playbook=playbook, http=http)
     if mode == 'playbook':
-        return ApprovedPlaybookRetriever()
+        return ApprovedPlaybookRetriever(playbook)
     raise ValueError('LLM_RETRIEVER must be ollama or playbook')

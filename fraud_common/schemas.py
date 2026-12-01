@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 
 # ----------------------------------------------------------------- Enums
@@ -85,6 +85,7 @@ class JobEnvelope(BaseModel):
     trace_id: str
     created_at: datetime = Field(default_factory=utcnow)
     payload: dict[str, Any]
+    _processing_lease: str | None = PrivateAttr(default=None)
 
 
 # ---------------------------------------------------------- Payloads

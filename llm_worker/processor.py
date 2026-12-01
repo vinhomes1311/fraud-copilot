@@ -16,6 +16,7 @@ from fraud_common.worker import NonRetryableError
 from .fallback import rule_based_brief
 from .grounding import check_grounding
 from .llm_client import get_llm_client
+from .playbook import load_snapshot
 from .rag import get_retriever, playbook_version
 
 log = logging.getLogger(__name__)
@@ -26,13 +27,17 @@ class CaseNotReady(Exception):
 
 
 class BriefProcessor:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, http=None) -> None:
         s = get_settings()
         self.s = s
         self.db = db
-        self.retriever = get_retriever()
+        playbook = None
+        if s.llm_provider in ('api', 'ollama'):
+            from .local_integration import KB_PATH
+            playbook = load_snapshot(KB_PATH)
+        self.retriever = get_retriever(playbook=playbook, http=http)
         self.playbook_version = playbook_version(self.retriever)
-        self.llm = get_llm_client()
+        self.llm = get_llm_client(playbook=playbook, http=http)
         self.breaker = CircuitBreaker(s.breaker_failure_threshold, s.breaker_reset_s)
 
     async def handle(self, env: JobEnvelope) -> None:

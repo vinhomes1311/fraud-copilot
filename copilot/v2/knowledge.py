@@ -4,7 +4,10 @@ from ..contracts import ContractError, fields, text
 
 def load(path):
     with open(path, encoding="utf-8") as f:
-        kb = json.load(f)
+        return validate(json.load(f))
+
+
+def validate(kb):
     fields(kb, ("document_id", "version", "source_status", "source_note", "chunks"))
     for name in ("document_id", "version", "source_status", "source_note"):
         text(kb[name], 1000)

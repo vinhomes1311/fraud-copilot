@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import random
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -21,10 +22,15 @@ class LLMResult:
     brief: BriefContent
     tokens_used: int
     model_name: str
+    system_prompt: str | None = None
 
     @property
     def prompt_version(self):
-        return GROUNDED_SELECTION_PROMPT_VERSION if self.brief.rationale_origin == 'renderer' else PROMPT_VERSION
+        version = GROUNDED_SELECTION_PROMPT_VERSION if self.brief.rationale_origin == 'renderer' else PROMPT_VERSION
+        if self.system_prompt is None:
+            return version
+        digest = hashlib.sha256(self.system_prompt.encode('utf-8')).hexdigest()
+        return f"{version}#sha256:{digest}"
 
 
 class LLMClient(Protocol):
@@ -53,13 +59,13 @@ class StubLLMClient:
         return LLMResult(brief=brief, tokens_used=tokens, model_name="stub-llm")
 
 
-def get_llm_client() -> LLMClient:
+def get_llm_client(*, playbook=None, http=None) -> LLMClient:
     if get_settings().llm_provider == "stub":
         return StubLLMClient()
     if get_settings().llm_provider == "api":
         from .api_client import APIClient
-        return APIClient()
+        return APIClient(playbook=playbook, http=http)
     if get_settings().llm_provider == "ollama":
         from .local_integration import OllamaClient
-        return OllamaClient()
+        return OllamaClient(playbook=playbook, http=http)
     raise NotImplementedError("Chưa cấu hình LLM thật: thêm client mới vào llm_client.py")
