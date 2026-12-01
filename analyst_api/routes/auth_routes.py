@@ -20,8 +20,8 @@ from ..state import state
 router = APIRouter(tags=["auth"])
 
 BADGE_MILESTONES = (
-    ("expert", "Expert", 25, "Đã xem xét 25 hồ sơ"),
-    ("master", "Master", 100, "Đã xem xét 100 hồ sơ"),
+    ("expert", "Expert", 25, "Reviewed 25 cases"),
+    ("master", "Master", 100, "Reviewed 100 cases"),
 )
 
 
@@ -78,7 +78,7 @@ def _token() -> tuple[str, str]:
 async def _send_email(to: str, subject: str, body: str) -> None:
     s = state.settings
     if not s.smtp_host or not s.smtp_from:
-        raise HTTPException(503, "SMTP chưa được cấu hình")
+        raise HTTPException(503, "SMTP is not configured")
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = s.smtp_from, to, subject
     message.set_content(body)
@@ -93,7 +93,7 @@ async def _send_email(to: str, subject: str, body: str) -> None:
 async def login(body: LoginRequest):
     user = await authenticate(body.username.strip().lower(), body.password)
     if not user:
-        raise HTTPException(401, "Sai tài khoản hoặc mật khẩu")
+        raise HTTPException(401, "Invalid username or password")
     return {"access_token": create_token(user), "token_type": "bearer", "role": user.role}
 
 
@@ -124,7 +124,7 @@ async def get_profile(user: User = Depends(current_user)):
            GROUP BY u.display_name, u.role, reviewed.cases_reviewed""",
         user.username)
     if row is None:
-        raise HTTPException(404, "Không tìm thấy hồ sơ tài khoản")
+        raise HTTPException(404, "Account profile not found")
 
     activity_days = row["activity_days"] or []
     return {
@@ -144,7 +144,7 @@ async def get_profile(user: User = Depends(current_user)):
 async def register(body: RegisterRequest):
     username = body.username.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,49}", username):
-        raise HTTPException(422, "Tên đăng nhập chỉ gồm chữ thường, số, ., _, -")
+        raise HTTPException(422, "Username may contain lowercase letters, numbers, ., _, and -")
     async with state.db.write_tx() as conn:
         try:
             row = await conn.fetchrow(
@@ -152,7 +152,7 @@ async def register(body: RegisterRequest):
                    VALUES ($1, NULL, $1, $2, 'analyst', true) RETURNING username, role""",
                 username, hash_password(body.password))
         except asyncpg.UniqueViolationError as exc:
-            raise HTTPException(409, "Tên đăng nhập đã tồn tại") from exc
+            raise HTTPException(409, "Username already exists") from exc
     user = User(row["username"], Role(row["role"]))
     return {"access_token": create_token(user), "token_type": "bearer", "role": user.role}
 
@@ -164,9 +164,9 @@ async def verify_email(token: str = Query(min_length=20)):
         """UPDATE auth_tokens SET used_at=now() WHERE token_hash=$1 AND purpose='verify_email'
            AND used_at IS NULL AND expires_at > now() RETURNING user_id""", token_hash)
     if row is None:
-        raise HTTPException(400, "Liên kết xác thực không hợp lệ hoặc đã hết hạn")
+        raise HTTPException(400, "Verification link is invalid or has expired")
     await state.db.wexec("UPDATE users SET email_verified=true WHERE user_id=$1", row["user_id"])
-    return {"message": "Email đã được xác thực"}
+    return {"message": "Email verified"}
 
 
 @router.post("/auth/forgot-password")
@@ -179,7 +179,7 @@ async def forgot_password(body: EmailRequest):
             token_hash, row["user_id"])
         await _send_email(row["email"], "Reset your Fraud Copilot password",
                           f"Open {state.settings.app_base_url}/?reset={raw} to choose a new password.")
-    return {"message": "Nếu email tồn tại, hướng dẫn khôi phục đã được gửi."}
+    return {"message": "If the email exists, password reset instructions have been sent."}
 
 
 @router.post("/auth/reset-password")
@@ -189,16 +189,16 @@ async def reset_password(body: ResetRequest):
         """UPDATE auth_tokens SET used_at=now() WHERE token_hash=$1 AND purpose='reset_password'
            AND used_at IS NULL AND expires_at > now() RETURNING user_id""", token_hash)
     if row is None:
-        raise HTTPException(400, "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn")
+        raise HTTPException(400, "Password reset link is invalid or has expired")
     await state.db.wexec("UPDATE users SET password_hash=$2 WHERE user_id=$1", row["user_id"], hash_password(body.password))
-    return {"message": "Mật khẩu đã được cập nhật"}
+    return {"message": "Password updated"}
 
 
 @router.get("/auth/google")
 async def google_login():
     s = state.settings
     if not s.google_client_id:
-        raise HTTPException(503, "Google OAuth chưa được cấu hình")
+        raise HTTPException(503, "Google OAuth is not configured")
     params = urlencode({"client_id": s.google_client_id, "redirect_uri": s.google_redirect_uri,
                         "response_type": "code", "scope": "openid email profile", "access_type": "offline"})
     return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")

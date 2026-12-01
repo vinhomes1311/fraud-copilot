@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#e9e5e0" />
     <title>Fraud Copilot | Risk operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=case-review-polished-2" />
+    <link rel="stylesheet" href="/static/styles.css?v=login-error-inline-1" />
   </head>
   <body>
     <div id="toast" class="toast" role="status"></div>
-    <main id="intro-view" class="intro-view" aria-label="Đang khởi chạy Fraud Copilot">
+    <main id="intro-view" class="intro-view" aria-label="Launching Fraud Copilot">
       <section class="intro-splash" aria-labelledby="intro-title">
         <div class="intro-splash-orbit" aria-hidden="true">
           <span class="intro-splash-orbit-dot"></span>
@@ -18,30 +18,30 @@
         <img class="intro-splash-logo" src="/static/fraud-copilot-logo.png?v=brand-3" alt="" />
         <p class="intro-kicker"><span></span> RISK INTELLIGENCE PLATFORM</p>
         <h1 id="intro-title">Fraud <span>Copilot</span></h1>
-        <p class="intro-splash-tagline">Nhìn rõ rủi ro. Ra quyết định tự tin.</p>
+        <p class="intro-splash-tagline">See risk clearly. Make confident decisions.</p>
         <div class="intro-loading-track" aria-hidden="true">
           <span></span>
         </div>
       </section>
     </main>
-    <main id="login-view" class="login-view hidden">
+    <main id="login-view" class="login-view hidden" lang="en">
       <div class="login-frame">
         <header class="login-header">
           <a class="login-brand" href="/" aria-label="Fraud Copilot">
             <img class="brand-mark" src="/static/fraud-copilot-logo.png?v=brand-3" alt="" />
             <span><b>Fraud <span>Copilot</span></b><small>RISK INTELLIGENCE</small></span>
           </a>
-          <div class="login-header-note"><i></i> Không gian chuyên viên an toàn</div>
+          <div class="login-header-note"><i></i> Secure analyst workspace</div>
         </header>
         <div class="login-layout">
           <section class="login-hero" aria-labelledby="login-hero-title">
             <p class="eyebrow"><span class="login-eyebrow-dot"></span> RISK OPERATIONS PLATFORM</p>
-            <h1 id="login-hero-title">Nhìn rõ rủi ro.<br /><span>Ra quyết định tự tin.</span></h1>
-            <p class="login-hero-copy">Giao dịch, tín hiệu mô hình và hồ sơ điều tra trong cùng một không gian làm việc.</p>
+            <h1 id="login-hero-title">See risk clearly.<br /><span>Make confident decisions.</span></h1>
+            <p class="login-hero-copy">Transactions, model signals, and investigation records in one unified workspace.</p>
             <div class="login-highlights">
-              <div><span>01</span><p><b>Ưu tiên rõ ràng</b><small>Tập trung vào hồ sơ cần xem</small></p></div>
-              <div><span>02</span><p><b>Bằng chứng đầy đủ</b><small>Theo dõi tín hiệu xuyên suốt</small></p></div>
-              <div><span>03</span><p><b>Quyết định minh bạch</b><small>Lưu lại thao tác chuyên viên</small></p></div>
+              <div><span>01</span><p><b>Clear priorities</b><small>Focus on cases that need review</small></p></div>
+              <div><span>02</span><p><b>Complete evidence</b><small>Trace every relevant signal</small></p></div>
+              <div><span>03</span><p><b>Transparent decisions</b><small>Record every analyst action</small></p></div>
             </div>
           </section>
           <section class="login-card" aria-labelledby="login-card-title">
@@ -50,18 +50,18 @@
                 <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 19 6v5c0 4.5-2.9 8-7 10-4.1-2-7-5.5-7-10V6l7-3Z" /><path d="m9 12 2 2 4-4" /></svg>
               </div>
               <p class="login-card-eyebrow">SECURE ANALYST ACCESS</p>
-              <h2 id="login-card-title">Chào mừng trở lại</h2>
-              <p id="auth-subtitle" class="muted">Đăng nhập để tiếp tục tới không gian điều tra rủi ro.</p>
+              <h2 id="login-card-title">Welcome back</h2>
+              <p id="auth-subtitle" class="muted">Sign in to continue to the risk investigation workspace.</p>
             </div>
             <form id="login-form">
-              <label>Tên đăng nhập<input name="username" value="analyst1" autocomplete="username" required /></label>
-              <label>Mật khẩu<input name="password" type="password" value="analyst123" autocomplete="current-password" required /></label>
-              <button class="primary-button wide" type="submit">Đăng nhập <span>→</span></button>
+              <label>Username<input name="username" value="analyst1" autocomplete="username" required /></label>
+              <label>Password<input name="password" type="password" value="analyst123" autocomplete="current-password" required /></label>
+              <button class="primary-button wide" type="submit">Sign in <span>→</span></button>
             </form>
-            <button id="auth-switch" class="auth-switch" type="button">Chưa có tài khoản? Tạo tài khoản</button>
-            <button id="forgot-password" class="auth-link" type="button">Quên mật khẩu?</button>
-            <div class="login-divider"><span>hoặc</span></div>
-            <button id="google-login" class="google-button" type="button"><span aria-hidden="true">G</span> Tiếp tục với Google</button>
+            <button id="auth-switch" class="auth-switch" type="button">Don't have an account? Create account</button>
+            <button id="forgot-password" class="auth-link" type="button">Forgot password?</button>
+            <div class="login-divider"><span>or</span></div>
+            <button id="google-login" class="google-button" type="button"><span aria-hidden="true">G</span> Continue with Google</button>
             <p id="login-hint" class="login-hint">Demo: analyst1 / analyst123 · lead1 / lead123</p>
           </section>
         </div>
@@ -82,9 +82,11 @@
           <button id="analytics-nav" class="nav-item" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
           <button id="review-nav" class="nav-item" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="classifications-nav" class="nav-item" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
+          <button id="manual-review-nav" class="nav-item" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
+          <button id="fault-lab-nav" class="nav-item hidden" title="Fault Lab">Fault Lab</button>
         </nav>
         <label class="global-search"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="dashboard-search" type="search" placeholder="Tìm mã case hoặc giao dịch..." aria-label="Tìm mã case hoặc giao dịch"><kbd>Enter</kbd></label>
-        <div class="topbar-actions"><span class="live-status"><i></i> Chấm điểm đang hoạt động</span><button id="refresh-button" class="icon-button" title="Làm mới"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 0 0-12-4L5 10" /><path d="M4 17v-5h5" /><path d="M5 12a7 7 0 0 0 12 4l2-2" /></svg></button><button id="account-button" class="account-button" type="button" aria-label="Mở hồ sơ tài khoản" aria-haspopup="dialog" aria-controls="profile-dialog"><span class="avatar" id="user-avatar">A</span><span class="user-meta"><b id="user-name">Chuyên viên</b><small id="user-role">Chuyên viên phân tích rủi ro</small></span></button></div>
+        <div class="topbar-actions"><span class="live-status"><i></i> Scoring active</span><button id="refresh-button" class="icon-button" title="Refresh"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 0 0-12-4L5 10" /><path d="M4 17v-5h5" /><path d="M5 12a7 7 0 0 0 12 4l2-2" /></svg></button><button id="account-button" class="account-button" type="button" aria-label="Open account profile" aria-haspopup="dialog" aria-controls="profile-dialog"><span class="avatar" id="user-avatar">A</span><span class="user-meta"><b id="user-name">Analyst</b><small id="user-role">Risk Analyst</small></span></button></div>
         <div class="sidebar-bottom">
           <div class="system-status"><span class="status-dot"></span><div><b>All systems normal</b><small>Updated just now</small></div></div>
           <button id="logout-button" class="logout"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 17 5-5-5-5" /><path d="M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></svg><span>Log out</span></button>
@@ -153,6 +155,79 @@
               </article>
             </div>
           </section>
+          <section id="manual-review-content" class="manual-review-content hidden">
+            <div class="section-heading"><div><h3>Manual Review</h3><p>Inspect transactions that could not be scored and create a review case.</p></div></div>
+            <section class="queue-card manual-review-card">
+              <div id="manual-review-list" class="manual-review-list"><p class="muted">Loading transactions...</p></div>
+              <div class="table-footer">
+                <span id="manual-review-count">—</span>
+                <div><button id="manual-review-prev" class="page-button" disabled>‹</button><span id="manual-review-page" class="page-button active">1</span><button id="manual-review-next" class="page-button" disabled>›</button></div>
+              </div>
+            </section>
+          </section>
+          <section id="fault-lab-content" class="fault-lab-content hidden">
+            <div class="section-heading"><div><h3>Fault Lab</h3><p>Chọn loại lỗi cần mô phỏng rồi gửi vào hệ thống.</p></div></div>
+            <section class="queue-card fault-lab-card">
+              <label for="fault-lab-kind">Chọn loại lỗi</label>
+              <select id="fault-lab-kind" class="fault-lab-select">
+                <option value="missing">Thiếu trường bắt buộc</option>
+                <option value="type">Sai kiểu dữ liệu</option>
+                <option value="invalid">Giá trị không hợp lệ</option>
+                <option value="advanced">Tùy chỉnh JSON nâng cao</option>
+              </select>
+              <div id="fault-lab-missing-options" class="fault-lab-options hidden">
+                <label for="fault-lab-missing-field">Trường cần bỏ</label>
+                <select id="fault-lab-missing-field" class="fault-lab-select">
+                  <option value="amt">amt</option>
+                  <option value="cc_num">cc_num</option>
+                  <option value="merchant">merchant</option>
+                  <option value="trans_date_trans_time">trans_date_trans_time</option>
+                </select>
+              </div>
+              <div id="fault-lab-type-options" class="fault-lab-options hidden">
+                <label for="fault-lab-type-field">Trường sai kiểu</label>
+                <select id="fault-lab-type-field" class="fault-lab-select">
+                  <option value="amt">amt</option>
+                  <option value="lat">lat</option>
+                  <option value="long">long</option>
+                </select>
+                <label for="fault-lab-type-value">Giá trị lỗi</label>
+                <input id="fault-lab-type-value" class="fault-lab-input" value="abc" />
+              </div>
+              <div id="fault-lab-invalid-options" class="fault-lab-options hidden">
+                <label for="fault-lab-invalid-value">Giá trị cần gửi</label>
+                <select id="fault-lab-invalid-value" class="fault-lab-select">
+                  <option value="amt">amt âm (-100)</option>
+                  <option value="lat">lat vượt phạm vi (999)</option>
+                  <option value="long">long vượt phạm vi (999)</option>
+                </select>
+              </div>
+              <div id="fault-lab-advanced-options" class="fault-lab-options hidden">
+                <label for="fault-lab-json">Payload transaction (JSON)</label>
+                <textarea id="fault-lab-json" class="fault-lab-json" spellcheck="false">{
+  "trans_num": "fault-lab-template",
+  "trans_date_trans_time": "2026-01-15T12:00:00Z",
+  "cc_num": "4111111111111111",
+  "merchant": "fraud_Kirlin and Sons",
+  "category": "shopping_pos",
+  "amt": 42.5,
+  "lat": 37.7749,
+  "long": -122.4194,
+  "merch_lat": 37.7849,
+  "merch_long": -122.4094,
+  "city": "San Francisco",
+  "state": "CA"
+}</textarea>
+              </div>
+              <p id="fault-lab-input-error" class="fault-lab-error" role="alert"></p>
+              <details class="fault-lab-preview">
+                <summary>Payload sẽ gửi</summary>
+                <pre id="fault-lab-preview-json"></pre>
+              </details>
+              <button id="fault-lab-submit" class="primary-button" type="button">Gửi vào hệ thống</button>
+              <div id="fault-lab-result" class="fault-lab-result" role="status" aria-live="polite"></div>
+            </section>
+          </section>
           <div id="work-queue-layout">
           <section id="review-content">
             <div id="review-kpi-grid" class="kpi-grid">
@@ -163,6 +238,7 @@
               <article class="kpi-card"><div class="kpi-icon orange"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4" /><path d="M12 16h.01" /></svg></div><div><small>Medium priority</small><strong id="medium-count">—</strong><span class="trend orange-text">Needs review</span></div></article>
             </div>
             <div class="section-heading"><div><h3 id="queue-title">Priority cases</h3><p id="queue-description">Cases are sorted by model confidence.</p></div><div class="section-actions"><label class="simulator-rate">Target <input id="simulator-tps" type="number" min="1" max="1000" step="1" value="10" inputmode="numeric" aria-label="Target transaction rate per second"><span>transactions / sec</span><small id="simulator-actual-tps" class="simulator-actual-tps">New cases (5-sec avg): 0 / sec</small></label><button id="load-test-batch" class="primary-button"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none" /></svg>Run Simulator</button><button id="reset-demo-data" class="secondary-button reset-demo-button" title="Delete simulator-generated data and replay from the beginning"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8" /><path d="M3 3v5h5" /></svg>Reset &amp; replay</button><button id="export-button" class="secondary-button"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 20h14" /></svg>Export view</button></div></div>
+            <p id="simulator-error" class="simulator-error hidden" role="alert"></p>
             <section class="queue-card">
               <div class="toolbar filter-toolbar">
                 <label class="search-wrap"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="search-input" placeholder="Search case ID or transaction..." aria-label="Search cases" /></label>
@@ -225,33 +301,33 @@
       </section>
     </main>
 
-    <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title">
-      <button id="profile-close" class="profile-close" type="button" aria-label="Đóng hồ sơ">×</button>
+    <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title" lang="en">
+      <button id="profile-close" class="profile-close" type="button" aria-label="Close profile">×</button>
       <p class="profile-eyebrow">RISK OPERATIONS PROFILE</p>
       <div class="profile-identity">
         <div id="profile-avatar" class="profile-avatar">A</div>
         <div>
-          <h2 id="profile-title">Hồ sơ chuyên viên</h2>
+          <h2 id="profile-title">Analyst Profile</h2>
           <p id="profile-username" class="profile-username"></p>
           <span id="profile-role" class="profile-role"></span>
         </div>
       </div>
       <div class="profile-stats">
-        <article><strong id="profile-cases-reviewed">0</strong><span>Hồ sơ đã xem xét</span></article>
-        <article><strong id="profile-active-streak">0</strong><span>Ngày hoạt động liên tiếp</span></article>
-        <article><strong id="profile-active-days">0</strong><span>Tổng ngày hoạt động</span></article>
+        <article><strong id="profile-cases-reviewed">0</strong><span>Cases reviewed</span></article>
+        <article><strong id="profile-active-streak">0</strong><span>Current active streak</span></article>
+        <article><strong id="profile-active-days">0</strong><span>Total active days</span></article>
       </div>
       <div class="profile-badges-heading">
-        <div><p class="profile-eyebrow">MILESTONES</p><h3>Huy hiệu</h3></div>
-        <span class="profile-badge-caption">Tích lũy qua hồ sơ đã xử lý</span>
+        <div><p class="profile-eyebrow">MILESTONES</p><h3>Badges</h3></div>
+        <span class="profile-badge-caption">Earned through completed cases</span>
       </div>
       <div id="profile-badges" class="profile-badges" aria-live="polite">
-        <p class="profile-loading">Đang tải hồ sơ...</p>
+        <p class="profile-loading">Loading profile...</p>
       </div>
       <div class="profile-actions">
         <button id="profile-logout-button" class="profile-logout-button" type="button">
           <svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 17 5-5-5-5" /><path d="M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></svg>
-          Đăng xuất
+          Log out
         </button>
       </div>
     </dialog>
@@ -264,6 +340,6 @@
       <div id="detail-content" class="detail-page-content"></div>
     </aside>
     <script src="/static/risk-review.js?v=readable-risk-english-5"></script>
-    <script src="/static/app.js?v=case-review-polished-2"></script>
+    <script src="/static/app.js?v=login-english-toast-1"></script>
   </body>
 </html>
