@@ -302,7 +302,7 @@ async def test_login_route_success_and_failure():
         with pytest.raises(HTTPException) as exc_info:
             await login(req_bad)
         assert exc_info.value.status_code == 401
-        assert "Sai tài khoản hoặc mật khẩu" in exc_info.value.detail
+        assert "Invalid username or password" in exc_info.value.detail
     finally:
         state.db = prev_db
 
@@ -319,7 +319,7 @@ async def test_register_invalid_username_format_and_duplicate():
         with pytest.raises(HTTPException) as exc_info:
             await register(req_invalid)
         assert exc_info.value.status_code == 422
-        assert "Tên đăng nhập chỉ gồm" in exc_info.value.detail
+        assert "Username may contain" in exc_info.value.detail
 
         # 2. Duplicate username in DB -> UniqueViolationError -> 409
         class ConnDuplicate:
@@ -331,7 +331,7 @@ async def test_register_invalid_username_format_and_duplicate():
         with pytest.raises(HTTPException) as exc_info:
             await register(req_dup)
         assert exc_info.value.status_code == 409
-        assert "Tên đăng nhập đã tồn tại" in exc_info.value.detail
+        assert "Username already exists" in exc_info.value.detail
     finally:
         state.db = prev_db
 
@@ -349,7 +349,7 @@ async def test_verify_email_success_and_failure():
         db.wexec_handler = lambda sql, user_id: wexec_called.append((sql, user_id))
 
         res = await verify_email(token="valid_verification_token_1234567890")
-        assert res == {"message": "Email đã được xác thực"}
+        assert res == {"message": "Email verified"}
         assert len(wexec_called) == 1
         assert wexec_called[0][1] == 42
 
@@ -358,7 +358,7 @@ async def test_verify_email_success_and_failure():
         with pytest.raises(HTTPException) as exc_info:
             await verify_email(token="invalid_or_expired_token_1234567890")
         assert exc_info.value.status_code == 400
-        assert "Liên kết xác thực không hợp lệ hoặc đã hết hạn" in exc_info.value.detail
+        assert "Verification link is invalid or has expired" in exc_info.value.detail
     finally:
         state.db = prev_db
 
@@ -384,7 +384,7 @@ async def test_forgot_password_scenarios():
         # 1. Email not found in DB -> returns success message (anti-enumeration)
         db.rfetchrow_handler = lambda sql, email: None
         res = await forgot_password(EmailRequest(email="nonexistent@example.com"))
-        assert res == {"message": "Nếu email tồn tại, hướng dẫn khôi phục đã được gửi."}
+        assert res == {"message": "If the email exists, password reset instructions have been sent."}
 
         # 2. Email exists -> inserts token and sends email
         db.rfetchrow_handler = lambda sql, email: {"user_id": 10, "email": "user@example.com"}
@@ -396,7 +396,7 @@ async def test_forgot_password_scenarios():
             mock_smtp.return_value.__enter__.return_value = server_inst
 
             res = await forgot_password(EmailRequest(email="user@example.com"))
-            assert res == {"message": "Nếu email tồn tại, hướng dẫn khôi phục đã được gửi."}
+            assert res == {"message": "If the email exists, password reset instructions have been sent."}
             assert len(wexec_calls) == 1
             assert server_inst.send_message.called
 
@@ -405,7 +405,7 @@ async def test_forgot_password_scenarios():
         with pytest.raises(HTTPException) as exc_info:
             await forgot_password(EmailRequest(email="user@example.com"))
         assert exc_info.value.status_code == 503
-        assert "SMTP chưa được cấu hình" in exc_info.value.detail
+        assert "SMTP is not configured" in exc_info.value.detail
     finally:
         state.db = prev_db
         state.settings = prev_settings
@@ -425,7 +425,7 @@ async def test_reset_password_success_and_failure():
 
         req = ResetRequest(token="reset_token_longer_than_20_chars", password="new-password-123")
         res = await reset_password(req)
-        assert res == {"message": "Mật khẩu đã được cập nhật"}
+        assert res == {"message": "Password updated"}
         assert len(wexec_calls) == 1
         assert wexec_calls[0][0] == 99  # user_id updated
 
@@ -434,7 +434,7 @@ async def test_reset_password_success_and_failure():
         with pytest.raises(HTTPException) as exc_info:
             await reset_password(req)
         assert exc_info.value.status_code == 400
-        assert "Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn" in exc_info.value.detail
+        assert "Password reset link is invalid or has expired" in exc_info.value.detail
     finally:
         state.db = prev_db
 
