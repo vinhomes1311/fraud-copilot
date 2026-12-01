@@ -38,6 +38,12 @@ class ScopedDatabase:
             async with conn.transaction():
                 yield conn
 
+    async def wexec(self, sql, *args):
+        return await self.write.execute(sql, *args)
+
+    async def wfetchrow(self, sql, *args):
+        return await self.write.fetchrow(sql, *args)
+
 
 async def scoped_postgres():
     db_url = os.environ["FRAUD_TEST_DB_URL"]
@@ -79,7 +85,7 @@ async def test_postgres_concurrent_attempt_fencing_allows_one_generation():
 
         async def claim(generation):
             return await db.wexec(
-                """UPDATE case_briefs SET status='RUNNING', attempts=1, generation_id=$4
+                """UPDATE case_briefs SET status=$2, attempts=$3, generation_id=$4
                    WHERE case_id=$1 AND (generation_id=$4 OR generation_id IS NULL)
                      AND status IN ('PENDING','RUNNING') AND attempts <= $3""",
                 case["case_id"], "RUNNING", 1, generation,
