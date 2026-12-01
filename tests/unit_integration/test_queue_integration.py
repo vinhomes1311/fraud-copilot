@@ -18,6 +18,8 @@ async def _redis_or_skip():
         await r.ping()
     except Exception:
         await r.aclose()
+        if os.getenv("CI", "").lower() in {"1", "true", "yes"}:
+            pytest.fail("Redis is required for integration tests in CI")
         pytest.skip("Redis không chạy")
     return r
 
@@ -57,6 +59,24 @@ def test_priority_order_ack_and_dead_letter():
         await asyncio.sleep(0.3)
         assert await q.reap_expired() == 1
         assert (await q.consume()).payload["n"] == 3
+        await r.delete(q.ready, q.processing, q.dead)
+        await r.aclose()
+
+    asyncio.run(run())
+
+
+def test_concurrent_consumers_do_not_claim_same_job():
+    async def run():
+        r = await _redis_or_skip()
+        q = ReliableQueue(r, f"test_concurrent_{uuid.uuid4().hex}", visibility_timeout_s=1, max_attempts=2)
+        await q.publish(_env(0, 1))
+
+        first = await q.consume()
+        second = await q.consume()
+        assert first is not None
+        assert second is None
+
+        await q.ack(first)
         await r.delete(q.ready, q.processing, q.dead)
         await r.aclose()
 

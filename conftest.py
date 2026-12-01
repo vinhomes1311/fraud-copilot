@@ -1,6 +1,8 @@
 import sys
 import types
 from pathlib import Path
+import os
+import pytest
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -17,3 +19,20 @@ for mod_name in ("xgboost", "xgboost.core"):
                 pass
             mod.XGBClassifier = MockXGBClassifier
             sys.modules[mod_name] = mod
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Fail integration skips in CI instead of reporting a false green suite."""
+    outcome = yield
+    report = outcome.get_result()
+    if (
+        os.getenv("CI", "").lower() in {"1", "true", "yes"}
+        and report.skipped
+        and call.excinfo is not None
+        and ("tests/e2e_smoke" in str(item.fspath) or "tests/unit_integration" in str(item.fspath))
+        and "pipeline_features_inference" not in str(item.fspath)
+        and "test_transaction_e2e.py" not in str(item.fspath)
+    ):
+        report.outcome = "failed"
+        report.longrepr = ("integration dependency unavailable in CI", "CI_PROHIBITS_SKIPPED_INTEGRATION")

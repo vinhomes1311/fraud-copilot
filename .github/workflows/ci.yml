@@ -87,7 +87,9 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
 
       - name: Run automated tests
-        run: python -m pytest -q tests/unit_integration tests/ml_evaluation tests/e2e_smoke
+        env:
+          CI: "true"
+        run: python -m pytest -q --cov=analyst_api --cov=fraud_common --cov=scoring_worker --cov=llm_worker --cov=ml_pipeline --cov-report=term-missing --cov-report=xml --cov-fail-under=80 tests/unit_integration tests/ml_evaluation tests/e2e_smoke
 
   ml-evaluation:
     name: ML quality gate

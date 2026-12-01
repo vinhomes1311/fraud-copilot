@@ -21,6 +21,21 @@ from .rag import get_retriever, playbook_version
 log = logging.getLogger(__name__)
 
 
+def safe_last_error(error: str) -> str:
+    """Store an operational category, never provider/transport payload text."""
+    text = str(error).strip()
+    lower = text.lower()
+    if "timeout" in lower:
+        return "timeout"
+    if "circuitopen" in lower or "circuit breaker" in lower:
+        return "circuit_breaker_open"
+    if "429" in lower or "quota" in lower or "rate limit" in lower:
+        return "provider_quota_or_rate_limit"
+    if "connection" in lower or "connect" in lower:
+        return "provider_connection_failed"
+    return "llm_generation_failed"
+
+
 class CaseNotReady(Exception):
     """Case chưa thấy trên Replica (trễ đồng bộ) -> thử lại sau."""
 
@@ -93,7 +108,7 @@ class BriefProcessor:
                WHERE case_id=$1 AND generation_id=$7
                  AND status IN ('PENDING','RUNNING') AND attempts <= $5""",
             p.case_id, status.value, fb, fb["citations"] if fb else [],
-            env.attempts, error[:500], env.job_id)
+            env.attempts, safe_last_error(error), env.job_id)
         if written == "UPDATE 1":
             BRIEFS.labels(status.value).inc()
 
