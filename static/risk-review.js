@@ -129,7 +129,7 @@ window.RiskReview = (() => {
       <div><dt>Model version</dt><dd>${escape(item.model_version || "No data")}</dd></div>
       <div><dt>Threshold config</dt><dd>${escape(item.threshold_config_version ?? "No data")}</dd></div>
       <div><dt>Input data version</dt><dd>${escape(item.data_version || "Not recorded")}</dd></div>
-      <div><dt>Brief status</dt><dd>${escape(({ PENDING: "Pending", RUNNING: "Running", READY: "Ready", FAILED: "Failed", FAILED_TIMEOUT: "Failed Timeout" })[item.brief_status] || item.brief_status || (item.risk_level === "LOW" ? "Not generated automatically" : "Not generated"))}</dd></div>
+      <div><dt>Brief status</dt><dd>${escape(({ PENDING: "Pending", RUNNING: "Running", READY: "Ready", FAILED: "Failed", FAILED_TIMEOUT: "Failed Timeout", SKIPPED: "Skipped" })[item.brief_status] || item.brief_status || (item.risk_level === "LOW" ? "Not eligible" : "Not generated"))}</dd></div>
       ${item.brief_status === "READY" ? `<div><dt>Brief model / prompt</dt><dd>${escape(item.brief_model || "No data")} · ${escape(item.prompt_version || "No data")}</dd></div>
       <div><dt>Playbook version</dt><dd>${escape(item.playbook_version || "Not recorded")}</dd></div>` : ""}
       <div><dt>Transaction ID</dt><dd>${escape(item.txn_id)}</dd></div>

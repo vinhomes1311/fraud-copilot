@@ -1,6 +1,10 @@
-# Chạy Haiku v29
+# Chạy Haiku trên localhost
 
 Haiku chọn tối đa ba rule khác nhau từ các lựa chọn do ứng dụng giới hạn bằng JSON Schema. Ứng dụng dựng phần giải thích từ dữ liệu của ca, giữ liên kết đến nguồn và lưu `rationale_origin=renderer`. Phần chọn checklist vẫn do Haiku thực hiện.
+
+Brief áp dụng cho case MEDIUM và HIGH. Phần giải thích mô tả ý nghĩa của dữ kiện và gợi ý xác minh theo điều kiện. Dashboard tách từng dữ kiện thành một dòng và làm tròn số thập phân dài khi hiển thị.
+
+Brief mới hiển thị tối đa ba nhận định trong **Analyst insights** khi dữ kiện hỗ trợ. Mỗi nhận định nêu phát hiện, ý nghĩa đối với quyết định và bước xác minh cụ thể, kèm dữ kiện làm căn cứ. Backend tính các nhận định từ evidence đã xác minh cho mọi provider và cả brief dự phòng. Haiku có thể chọn nhận định hiển thị đầu tiên trong cùng request chọn checklist.
 
 Trong `.env`, thay các giá trị đang dùng bằng cấu hình dưới đây và điền API key Anthropic.
 

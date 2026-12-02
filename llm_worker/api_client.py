@@ -12,6 +12,7 @@ from .local_integration import OllamaClient
 from .prompts import BRIEF_SYSTEM_PROMPT
 from .narrative import prompt_payload
 from . import grounded_selection
+from .analyst_insights import available_insights
 
 
 _429_HINTS = {
@@ -90,12 +91,15 @@ class APIClient(OllamaClient):
 
     def selection_schema(self, evidence, selected_chunks):
         if self.brief_mode == 'grounded_selection':
-            return grounded_selection.selection_schema(selected_chunks, probability_unavailable='EV-PROB' not in evidence)
+            return grounded_selection.selection_schema(selected_chunks, probability_unavailable='EV-PROB' not in evidence,
+                                                       insight_ids=available_insights(evidence))
         return super().selection_schema(evidence, selected_chunks)
 
     def resolve_selection(self, content, schema, evidence, required):
         if self.brief_mode == 'grounded_selection':
-            return grounded_selection.parse_option(content, schema), None
+            rules, insight_id = grounded_selection.parse_selection(content, schema)
+            insight = None if insight_id == grounded_selection.NO_INSIGHT else available_insights(evidence)[insight_id]
+            return rules, None, insight
         return super().resolve_selection(content, schema, evidence, required)
 
     def format_rationales(self, raw, rules, evidence):

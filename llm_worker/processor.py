@@ -11,7 +11,7 @@ from fraud_common.db import Database
 from fraud_common.faults import LLMFaultProvider
 from fraud_common.metrics import BREAKER_STATE, BRIEFS, STAGE_SECONDS
 from fraud_common.resilience import CircuitBreaker
-from fraud_common.schemas import BriefStatus, GenerateBriefPayload, JobEnvelope
+from fraud_common.schemas import BriefStatus, GenerateBriefPayload, JobEnvelope, RiskLevel
 from fraud_common.worker import NonRetryableError
 
 from .fallback import rule_based_brief
@@ -45,11 +45,17 @@ class BriefProcessor:
 
     async def handle(self, env: JobEnvelope) -> None:
         p = GenerateBriefPayload.model_validate(env.payload)
+        if p.risk_level == RiskLevel.LOW:
+            await self._skip_low(p.case_id, env.job_id)
+            return
         if not await self._set_status(p.case_id, BriefStatus.RUNNING,
                                       attempts=env.attempts + 1, generation_id=env.job_id):
             return  # Superseded generation or completed duplicate delivery.
 
         ctx = await self._load_context(p.case_id)
+        if ctx['risk_level'] == RiskLevel.LOW:
+            await self._skip_low(p.case_id, env.job_id)
+            return
 
         with STAGE_SECONDS.labels("rag").time():
             chunks = await asyncio.wait_for(
@@ -91,12 +97,22 @@ class BriefProcessor:
     async def handle_dead(self, env: JobEnvelope, error: str) -> None:
         """Hết số lần thử: đánh dấu FAILED_TIMEOUT, ghi brief rule-based. Case + kết quả ML giữ nguyên (FR-07)."""
         p = GenerateBriefPayload.model_validate(env.payload)
+        if p.risk_level == RiskLevel.LOW:
+            await self._skip_low(p.case_id, env.job_id)
+            return
         status = BriefStatus.FAILED_TIMEOUT if ("timeout" in error.lower() or "circuitopen" in error.lower()) else BriefStatus.FAILED
         try:
             ctx = await self._load_context(p.case_id)
-            fb = rule_based_brief(ctx).model_dump()
         except Exception:
             fb = None
+        else:
+            if ctx['risk_level'] == RiskLevel.LOW:
+                await self._skip_low(p.case_id, env.job_id)
+                return
+            try:
+                fb = rule_based_brief(ctx).model_dump()
+            except Exception:
+                fb = None
         written = await self.db.wexec(
             """UPDATE case_briefs SET status=$2, brief=$3, citations=$4,
                  attempts=$5, last_error=$6, model_name=NULL, prompt_version=NULL,
@@ -107,6 +123,15 @@ class BriefProcessor:
             env.attempts, error[:500], env.job_id)
         if written == "UPDATE 1":
             BRIEFS.labels(status.value).inc()
+
+    async def _skip_low(self, case_id: int, generation_id: str) -> None:
+        written = await self.db.wexec(
+            """UPDATE case_briefs SET status=$3, attempts=0, last_error=NULL, updated_at=now()
+               WHERE case_id=$1 AND (generation_id=$2 OR generation_id IS NULL)
+                 AND status IN ('PENDING','RUNNING')""",
+            case_id, generation_id, BriefStatus.SKIPPED.value)
+        if written == "UPDATE 1":
+            BRIEFS.labels(BriefStatus.SKIPPED.value).inc()
 
     async def _set_status(self, case_id: int, status: BriefStatus, attempts: int,
                           generation_id: str) -> bool:

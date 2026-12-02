@@ -9,11 +9,11 @@ from typing import Any, Protocol
 from fraud_common.config import get_settings
 from fraud_common.schemas import BriefContent, ChecklistItem, Citation
 
-from .fallback import describe_signal
+from .fallback import describe_signal, insights_from_context
 from .rag import Chunk
 
-PROMPT_VERSION = "grounded-kaggle-sparkov-v11-explained-brief-en"
-GROUNDED_SELECTION_PROMPT_VERSION = "grounded-kaggle-sparkov-v29-selection-en"
+PROMPT_VERSION = "grounded-kaggle-sparkov-v12-explained-brief-en"
+GROUNDED_SELECTION_PROMPT_VERSION = "grounded-kaggle-sparkov-v32-selection-en"
 
 
 @dataclass
@@ -51,6 +51,7 @@ class StubLLMClient:
             citations=[Citation(section_id=c.section_id, rule_code=c.rule_code, quote=c.text[:80])
                        for c in chunks],
             source="llm",
+            insights=insights_from_context(ctx),
         )
         tokens = (len(str(ctx)) + sum(len(c.text) for c in chunks)) // 4 + 300
         return LLMResult(brief=brief, tokens_used=tokens, model_name="stub-llm")

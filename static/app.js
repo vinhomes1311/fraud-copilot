@@ -297,15 +297,35 @@ function showLogin() {
 }
 function renderBrief(brief, riskLevel) {
   if (!brief) return riskLevel === "LOW"
-    ? "Low-risk cases do not generate briefs automatically. You can still review and add notes."
+    ? "Briefs are available for medium- and high-risk cases. You can still review this case and add notes."
     : "Brief is being generated or is not yet available.";
   if (typeof brief === "string") return "No case brief available.";
-  const checklist = (brief.checklist || []).map((item) =>
-    `<li><p class="brief-facts">${escapeHtml(item.action || "")}${item.rule_code ? ` <small>(${escapeHtml(item.rule_code)})</small>` : ""}</p>${item.rationale ? `<p class="brief-rationale">${escapeHtml(item.rationale)}</p>` : ""}</li>`
-  ).join("");
+  const decimalFormat = new Intl.NumberFormat("en-US", {
+    useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+  const formatFact = (text) => escapeHtml(text.replace(/-?\b\d+\.\d{3,}\b/g, (value) => decimalFormat.format(value)));
+  const insights = brief.insights?.length ? brief.insights : brief.insight ? [brief.insight] : [];
+  const insightCards = insights.map((insight) => `<article class="brief-insight">
+    <h6>${escapeHtml(insight.title)}</h6>
+    <p>${formatFact(insight.deduction)}</p>
+    ${insight.decision_relevance ? `<p><strong>Why it matters</strong> ${formatFact(insight.decision_relevance)}</p>` : ""}
+    <p><strong>What to verify</strong> ${formatFact(insight.next_check)}</p>
+    <details><summary>Insight evidence</summary><ul>${Object.values(insight.evidence).map((fact) => `<li>${formatFact(fact)}</li>`).join("")}</ul></details>
+  </article>`).join("");
+  const insightHtml = insights.length ? `<section class="brief-insights" aria-labelledby="brief-insight-heading">
+    <h5 id="brief-insight-heading">${insights.length === 1 ? "Analyst insight" : "Analyst insights"}</h5>
+    ${insightCards}
+  </section>` : "";
+  const checklist = (brief.checklist || []).map((item) => {
+    const facts = (item.action || "").split(/\n+|(?<=\.)\s+(?=[A-Z])/u).map(formatFact).join("<br>");
+    const rule = item.rule_code ? ` <small>(${escapeHtml(item.rule_code)})</small>` : "";
+    const rationale = item.rationale ? `<p class="brief-rationale">${formatFact(item.rationale)}</p>` : "";
+    return `<li><p class="brief-facts">${facts}${rule}</p>${rationale}</li>`;
+  }).join("");
   const supportingFacts = (brief.checklist || []).some((item) => item.rationale)
-    ? (brief.key_signals || []).map((fact) => `<li>${escapeHtml(fact)}</li>`).join("") : "";
+    ? (brief.key_signals || []).map((fact) => `<li>${formatFact(fact)}</li>`).join("") : "";
   return (brief.source === "rule_based" ? `<p class="brief-fallback-label">Rule-based fallback</p>` : "")
+    + insightHtml
     + (checklist ? `<ol class="investigation-checklist">${checklist}</ol>` : `<p>No case brief available.</p>`)
     + (supportingFacts ? `<details class="brief-supporting-facts"><summary>Supporting case facts</summary><ul>${supportingFacts}</ul></details>` : "");
 }
@@ -314,6 +334,83 @@ function renderEvidence(item) {
   const label = item.brief_status === "READY" ? "Brief ready" : titleCase(item.brief_status);
   return `<span class="evidence evidence-${riskClass(item.brief_status)}">${escapeHtml(label)}</span>`;
 }
+
+function briefFeedbackStatus(useful) {
+  return `Saved as ${useful ? "Useful" : "Not useful"}.`;
+}
+
+function renderBriefFeedback(item, editing = false) {
+  if (!item.brief_feedback_version) return "";
+  const feedback = item.brief_feedback;
+  if (feedback && !editing) {
+    return `<div class="brief-feedback-saved">
+      <p role="status">${briefFeedbackStatus(feedback.useful)}</p>
+      ${feedback.note ? `<p class="brief-feedback-note">${escapeHtml(feedback.note)}</p>` : ""}
+      <button class="secondary-button" type="button" data-edit-feedback>Edit feedback</button>
+    </div>`;
+  }
+  return `<form id="brief-feedback-form" class="brief-feedback-form">
+    <fieldset>
+      <legend>Was this brief useful?</legend>
+      <div class="brief-feedback-options">
+        <label><input type="radio" name="useful" value="true" required${feedback?.useful === true ? " checked" : ""}> Useful</label>
+        <label><input type="radio" name="useful" value="false"${feedback?.useful === false ? " checked" : ""}> Not useful</label>
+      </div>
+      <label for="brief-feedback-note" class="decision-note-label">Feedback note <span>(optional)</span></label>
+      <textarea id="brief-feedback-note" name="note" rows="2" maxlength="1000">${escapeHtml(feedback?.note || "")}</textarea>
+    </fieldset>
+    <div class="brief-feedback-footer">
+      <button class="secondary-button" type="submit">Save feedback</button>
+      ${feedback ? '<button class="secondary-button" type="button" data-cancel-feedback>Cancel</button>' : ""}
+      <span role="status"></span>
+    </div>
+  </form>`;
+}
+
+function mountBriefFeedback(container, item, editing = false) {
+  container.innerHTML = renderBriefFeedback(item, editing);
+  const edit = container.querySelector("[data-edit-feedback]");
+  edit?.addEventListener("click", () => {
+    mountBriefFeedback(container, item, true);
+    container.querySelector('input[name="useful"]:checked')?.focus();
+  });
+  container.querySelector("[data-cancel-feedback]")?.addEventListener("click", () => {
+    mountBriefFeedback(container, item);
+    container.querySelector("[data-edit-feedback]")?.focus();
+  });
+  container.querySelector("form")?.addEventListener("submit", (event) => saveBriefFeedback(event, item, container));
+}
+
+async function saveBriefFeedback(event, item, container) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const inputs = new FormData(form);
+  const fields = form.querySelector("fieldset");
+  const button = form.querySelector("button[type=submit]");
+  const cancel = form.querySelector("[data-cancel-feedback]");
+  const status = form.querySelector('[role="status"]');
+  fields.disabled = button.disabled = true;
+  if (cancel) cancel.disabled = true;
+  status.textContent = "Saving feedback…";
+  try {
+    const feedback = await api(`/cases/${item.case_id}/brief/feedback`, {
+      method: "PUT",
+      body: JSON.stringify({ brief_version: item.brief_feedback_version,
+        useful: inputs.get("useful") === "true", note: inputs.get("note") }),
+    });
+    item.brief_feedback = feedback;
+    if (state.selected === item) {
+      mountBriefFeedback(container, item);
+      container.querySelector("[data-edit-feedback]")?.focus();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    fields.disabled = button.disabled = false;
+    if (cancel) cancel.disabled = false;
+  }
+}
+
 function renderDecisionBreakdown(rows) {
   const counts = new Map((rows || []).map((row) => [`${row.risk_level}:${row.action}`, Number(row.decision_count) || 0]));
   $("#dashboard-decision-breakdown").innerHTML = riskGroups.map(({ risk, label }) => {
@@ -1433,7 +1530,7 @@ async function openDetail(caseId, editDecision = false) {
         <div class="case-review-left">
           <section class="case-evidence-card">${window.RiskReview.renderOverview(item)}
             ${validationSection}
-            <section class="detail-section investigation-section"><h4>Investigation checklist</h4><div class="brief">${renderBrief(item.brief, item.risk_level)}</div></section>
+            <section class="detail-section investigation-section"><h4>Investigation checklist</h4><div class="brief">${renderBrief(item.brief, item.risk_level)}</div>${item.brief_feedback_version ? '<div id="brief-feedback"></div>' : ""}</section>
             ${window.RiskReview.renderTechnicalDetails(item)}
             <details class="transaction-details"><summary>Transaction details</summary><div class="data-grid">${transaction}</div></details>
           </section>
@@ -1462,6 +1559,7 @@ async function openDetail(caseId, editDecision = false) {
     document.body?.classList?.add("case-review-open");
     $("#detail-panel").scrollTop = 0;
     $("#detail-panel").focus?.();
+    if (item.brief_feedback_version) mountBriefFeedback($("#brief-feedback"), item);
     document.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => actOnCase(button.dataset.action)));
   } catch (error) { showToast(error.message); }
 }

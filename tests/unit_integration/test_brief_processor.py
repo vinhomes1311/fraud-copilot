@@ -29,6 +29,17 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.env = JobEnvelope(job_type="generate_brief", trace_id="test", job_id="generation",
                                payload={"case_id": 1, "txn_id": "txn", "risk_level": "HIGH"})
 
+    async def test_queued_low_jobs_are_skipped_without_calling_model_or_fallback(self):
+        low = self.env.model_copy(update={"payload": {**self.env.payload, "risk_level": "LOW"}})
+        await self.processor.handle(low)
+        await self.processor.handle_dead(low, "visibility timeout expired")
+        self.db.rfetchrow.assert_not_awaited()
+        self.processor.llm.generate.assert_not_awaited()
+        self.assertEqual(self.db.wexec.await_count, 2)
+        for call in self.db.wexec.await_args_list:
+            self.assertIn("status IN ('PENDING','RUNNING')", call.args[0])
+            self.assertEqual(call.args[1:], (1, "generation", "SKIPPED"))
+
     async def test_stale_job_does_not_call_model(self):
         """#sym:test_stale_job_does_not_call_model
         Kiem tra: stale job khong goi model.

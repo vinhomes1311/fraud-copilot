@@ -175,7 +175,7 @@ async def test_get_case_success_and_not_found():
 
     try:
         # 1. Case found
-        db.rfetchrow_handler = lambda sql, cid: {
+        db.rfetchrow_handler = lambda sql, cid, reviewer: {
             "case_id": cid, "txn_id": "txn_100", "status": "OPEN", "risk_level": "HIGH",
             "assigned_to": "analyst_jane", "created_at": None, "updated_at": None,
             "transaction": {"amt": 500}, "raw_model_score": 0.9, "calibrated_prob": 0.88,
@@ -192,7 +192,7 @@ async def test_get_case_success_and_not_found():
         assert len(case_res["actions"]) == 1
 
         # 2. Case not found -> 404
-        db.rfetchrow_handler = lambda sql, cid: None
+        db.rfetchrow_handler = lambda sql, cid, reviewer: None
         with pytest.raises(HTTPException) as exc_info:
             await get_case(case_id=999, user=analyst)
         assert exc_info.value.status_code == 404
@@ -421,6 +421,7 @@ async def test_regenerate_brief_endpoint():
 
     try:
         # 1. Rate limit exceeded -> 429
+        db.wfetchrow_handler = lambda sql, *args: {"txn_id": "txn_regen", "risk_level": "HIGH"}
         mock_redis.incr.return_value = 5  # count > 3
         with pytest.raises(HTTPException) as exc_info:
             await regenerate_brief(1, req, analyst)
@@ -434,7 +435,17 @@ async def test_regenerate_brief_endpoint():
             await regenerate_brief(999, req, analyst)
         assert exc_info.value.status_code == 404
 
-        # 3. Success -> enqueues brief & returns 202
+        # 3. LOW cases cannot use the manual endpoint to enqueue a brief.
+        mock_redis.incr.reset_mock()
+        db.wfetchrow_handler = lambda sql, *args: {"txn_id": "txn_low", "risk_level": "LOW"}
+        with patch("analyst_api.routes.cases.enqueue_brief", new_callable=AsyncMock) as enqueue:
+            with pytest.raises(HTTPException) as exc_info:
+                await regenerate_brief(2, req, analyst)
+            assert exc_info.value.status_code == 409
+            enqueue.assert_not_awaited()
+            mock_redis.incr.assert_not_awaited()
+
+        # 4. Success -> enqueues brief & returns 202
         db.wfetchrow_handler = lambda sql, *args: {"txn_id": "txn_regen", "risk_level": "HIGH"}
         dummy_envelope = JobEnvelope(job_type="generate_brief", job_id="job_brief_123", trace_id="trace_test_123", payload={})
 
