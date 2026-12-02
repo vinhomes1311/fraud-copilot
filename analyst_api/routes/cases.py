@@ -126,6 +126,80 @@ class OutcomeRequest(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+_CASE_PAGE_JOINS = """
+    JOIN scoring_results s ON s.txn_id = c.txn_id
+    JOIN transactions t ON t.txn_id = c.txn_id
+    LEFT JOIN case_briefs b ON b.case_id = c.case_id
+"""
+
+_CASE_PAGE_FILTERS = """
+    AND ($2::text IS NULL OR c.status = $2)
+    AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
+         OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
+    AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
+    AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
+    AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
+    AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
+    AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
+    AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
+"""
+
+_UNREVIEWED_CASES_ONLY = """
+    AND NOT EXISTS (
+        SELECT 1
+        FROM case_actions ca
+        WHERE ca.case_id = c.case_id
+          AND ca.action IN (
+              'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
+              'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE',
+              'NEEDS_MORE_INFO', 'CONFIRM_SIMULATED'
+          )
+    )
+"""
+
+
+async def _read_case_page(
+    risk_level, status, stream, merchant_type, score_band,
+    received_from, received_before, evidence_status, sort, limit, offset, *,
+    unreviewed_only: bool = False,
+):
+    # These SQL fragments are fixed here. Request values remain bound parameters.
+    if unreviewed_only:
+        columns = "c.created_at, s.calibrated_prob, s.model_version"
+        risk_filter = """(($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
+                        OR ($1::text IS NOT NULL AND c.risk_level = $1))"""
+        decision_filter = _UNREVIEWED_CASES_ONLY
+    else:
+        columns = "c.assigned_to, c.created_at, s.calibrated_prob"
+        risk_filter = "($1::text IS NULL OR c.risk_level = $1)"
+        decision_filter = ""
+
+    score_min, score_max = SCORE_BAND_BOUNDS[score_band] if score_band else (None, None)
+    args = (risk_level, status, stream, merchant_type, score_min, score_max,
+            received_from, received_before, evidence_status)
+    criteria = f"{_CASE_PAGE_JOINS} WHERE {risk_filter} {_CASE_PAGE_FILTERS} {decision_filter}"
+    rows = await state.db.rfetch(
+        f"""WITH numbered_cases AS (
+               SELECT c.*,
+                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
+               FROM cases c
+           )
+           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status,
+                  {columns}, b.status AS brief_status
+           FROM numbered_cases c
+           {criteria}
+           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
+                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
+                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
+                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
+                    c.created_at DESC, c.case_id DESC
+           LIMIT $11 OFFSET $12""",
+        *args, sort, limit, offset,
+    )
+    total = await state.db.rfetchval(f"SELECT count(*) FROM cases c {criteria}", *args)
+    return rows, total
+
+
 @router.get("")
 async def list_cases(
     user: User = Depends(any_reviewer),
@@ -142,55 +216,10 @@ async def list_cases(
     offset: int = Query(0, ge=0),
 ):
     """List review cases with server-side filters and selectable ordering."""
-    score_min, score_max = SCORE_BAND_BOUNDS[score_band] if score_band else (None, None)
-    rows = await state.db.rfetch(
-        """WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           )
-           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status, c.assigned_to, c.created_at,
-                  s.calibrated_prob, b.status AS brief_status
-           FROM numbered_cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE ($1::text IS NULL OR c.risk_level = $1)
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
-           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
-                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
-                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
-                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
-                    c.created_at DESC, c.case_id DESC
-           LIMIT $11 OFFSET $12""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status, sort, limit, offset)
-    total = await state.db.rfetchval(
-        """SELECT count(*)
-           FROM cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE ($1::text IS NULL OR c.risk_level = $1)
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status)
+    rows, total = await _read_case_page(
+        risk_level, status, stream, merchant_type, score_band,
+        received_from, received_before, evidence_status, sort, limit, offset,
+    )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
     return {
@@ -218,77 +247,11 @@ async def list_analytics_transactions(
     limit: int = Query(50, ge=1, le=50),
     offset: int = Query(0, ge=0),
 ):
-    score_min, score_max = SCORE_BAND_BOUNDS[score_band] if score_band else (None, None)
-    rows = await state.db.rfetch(
-        """WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           )
-           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status, c.created_at,
-                  s.calibrated_prob, s.model_version, b.status AS brief_status
-           FROM numbered_cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE (($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
-                  OR ($1::text IS NOT NULL AND c.risk_level = $1))
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
-             AND NOT EXISTS (
-              SELECT 1
-              FROM case_actions ca
-              WHERE ca.case_id = c.case_id
-                AND ca.action IN (
-                    'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                    'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE',
-                    'NEEDS_MORE_INFO', 'CONFIRM_SIMULATED'
-                )
-          )
-           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
-                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
-                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
-                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
-                    c.created_at DESC, c.case_id DESC
-           LIMIT $11 OFFSET $12""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status, sort, limit, offset)
-    total = await state.db.rfetchval(
-        """SELECT count(*)
-           FROM cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE (($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
-                  OR ($1::text IS NOT NULL AND c.risk_level = $1))
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
-             AND NOT EXISTS (
-                 SELECT 1
-                 FROM case_actions ca
-                 WHERE ca.case_id = c.case_id
-                   AND ca.action IN (
-                       'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                       'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE',
-                       'NEEDS_MORE_INFO', 'CONFIRM_SIMULATED'
-                   )
-             )""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status)
+    rows, total = await _read_case_page(
+        risk_level, status, stream, merchant_type, score_band,
+        received_from, received_before, evidence_status, sort, limit, offset,
+        unreviewed_only=True,
+    )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
     decision_breakdown = await state.db.rfetch(

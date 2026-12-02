@@ -48,10 +48,10 @@ const state = {
   faultLabResult: null,
   faultLabError: "",
   faultLabPreviewTxnId: null,
-  driftLoadedAt: 0,
-  driftLoading: false,
-  performanceLoadedAt: 0,
-  performanceLoading: false,
+  monitoring: {
+    drift: { loadedAt: 0, loading: false },
+    performance: { loadedAt: 0, loading: false },
+  },
 };
 const $ = (selector) => document.querySelector(selector);
 let revealObserver = null;
@@ -59,7 +59,13 @@ const simulatorChannel = typeof BroadcastChannel === "function" ? new BroadcastC
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
 const titleCase = (value) => String(value || "").replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 const riskClass = (risk) => String(risk || "").toLowerCase();
-const formatProbability = (probability) => `${(Number(probability || 0) * 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
+const formatProbability = (value) => escapeHtml(window.RiskReview.probability(value));
+
+function renderProbabilityBar(className, value) {
+  const probability = window.RiskReview.probabilityValue(value);
+  if (probability === null) return "";
+  return `<span class="${className}" aria-hidden="true"><i style="width:${probability * 100}%"></i></span>`;
+}
 const statusLabel = (status) => ({
   CONFIRMED_FRAUD: "Confirmed fraud",
   DISMISSED: "Dismissed / safe",
@@ -565,7 +571,7 @@ async function loadMlOperations() {
     }
   }
 }
-const DRIFT_REFRESH_MS = 60000;
+const MONITORING_REFRESH_MS = 60000;
 const DRIFT_STATUS_LABELS = {
   stable: "Stable",
   moderate: "Moderate drift",
@@ -622,23 +628,28 @@ function renderDrift(report) {
     <div class="drift-feature-list">${features || `<p class="dashboard-empty">No monitored features.</p>`}</div>
     <p class="drift-footnote">PSI &lt; 0.10 stable · 0.10–0.25 moderate · ≥ 0.25 significant. Baseline: ${escapeHtml(report.baseline?.reference || "validation")} split (${formatter.format(Number(report.baseline?.rows) || 0)} rows). Calendar fields are not monitored because a short window always covers only a few days.</p>`;
 }
-async function loadDrift(force = false) {
-  if (state.driftLoading || (!force && Date.now() - state.driftLoadedAt < DRIFT_REFRESH_MS)) return;
-  state.driftLoading = true;
+async function loadMonitoringPanel(name, render, errorLabel, force) {
+  const panel = state.monitoring[name];
+  if (panel.loading || (!force && Date.now() - panel.loadedAt < MONITORING_REFRESH_MS)) return;
+  panel.loading = true;
   try {
-    const report = await api("/monitoring/drift");
-    state.driftLoadedAt = Date.now();
-    if (state.view === "dashboard") renderDrift(report);
+    const report = await api(`/monitoring/${name}`);
+    if (state.view === "dashboard") render(report);
   } catch (error) {
-    state.driftLoadedAt = Date.now();
     if (state.view === "dashboard") {
-      $("#dashboard-drift-status").className = "drift-status drift-insufficient_data";
-      $("#dashboard-drift-status").textContent = "Unavailable";
-      $("#dashboard-drift").innerHTML = `<p class="dashboard-empty">Drift monitoring unavailable: ${escapeHtml(error.message)}</p>`;
+      const badge = $(`#dashboard-${name}-status`);
+      badge.className = "drift-status drift-insufficient_data";
+      badge.textContent = "Unavailable";
+      $(`#dashboard-${name}`).innerHTML = `<p class="dashboard-empty">${errorLabel}: ${escapeHtml(error.message)}</p>`;
     }
   } finally {
-    state.driftLoading = false;
+    panel.loadedAt = Date.now();
+    panel.loading = false;
   }
+}
+
+function loadDrift(force = false) {
+  return loadMonitoringPanel("drift", renderDrift, "Drift monitoring unavailable", force);
 }
 const PERFORMANCE_STATUS = {
   ok: ["stable", "On target"],
@@ -675,23 +686,8 @@ function renderPerformance(report) {
     </div>
     <p class="drift-footnote">Figures use the ${count(labels.evaluated)} most recently scored transactions that have a label. Labels are stored apart from scoring: the model and the LLM never see them. Recall is only judged once at least ${count(report.min_labelled_frauds)} labelled frauds are in the window. “Send labels” releases the oldest unlabelled transactions in time order until 100 frauds are covered; legit ones in that period are labelled too so false alerts can be counted.</p>`;
 }
-async function loadPerformance(force = false) {
-  if (state.performanceLoading || (!force && Date.now() - state.performanceLoadedAt < DRIFT_REFRESH_MS)) return;
-  state.performanceLoading = true;
-  try {
-    const report = await api("/monitoring/performance");
-    state.performanceLoadedAt = Date.now();
-    if (state.view === "dashboard") renderPerformance(report);
-  } catch (error) {
-    state.performanceLoadedAt = Date.now();
-    if (state.view === "dashboard") {
-      $("#dashboard-performance-status").className = "drift-status drift-insufficient_data";
-      $("#dashboard-performance-status").textContent = "Unavailable";
-      $("#dashboard-performance").innerHTML = `<p class="dashboard-empty">Label monitoring unavailable: ${escapeHtml(error.message)}</p>`;
-    }
-  } finally {
-    state.performanceLoading = false;
-  }
+function loadPerformance(force = false) {
+  return loadMonitoringPanel("performance", renderPerformance, "Label monitoring unavailable", force);
 }
 async function releaseLabels() {
   const button = $("#release-labels");
@@ -745,13 +741,20 @@ function renderDashboard(data) {
   const cases = data.recent_cases || [];
   $("#dashboard-recent-cases").innerHTML = cases.length
     ? cases.map((item) => {
-      const probability = Number(item.calibrated_prob);
       const amount = item.amount !== null && item.amount !== undefined && item.amount !== ""
         ? Number(item.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })
         : "Unknown amount";
-      const confidence = Number.isFinite(probability) ? Math.min(100, Math.max(0, probability * 100)) : 0;
       const riskLabel = item.risk_level === "HIGH" ? "High risk" : item.risk_level === "MEDIUM" ? "Medium risk" : "Low risk";
-      return `<button class="dashboard-case-row" type="button" data-dashboard-case-id="${escapeHtml(item.case_id)}"><span class="dashboard-case-risk risk-${riskClass(item.risk_level)}">${riskLabel}</span><span class="dashboard-case-main"><b>${escapeHtml(item.merchant || "Merchant chưa rõ")}</b><small>${escapeHtml(amount)} · ${escapeHtml(String(item.txn_id || "").slice(0, 12))}…</small><span class="dashboard-case-progress"><i style="width:${confidence}%"></i></span></span><span class="dashboard-case-probability">${formatProbability(probability)}</span><span class="dashboard-case-arrow">⌄</span></button>`;
+      return `<button class="dashboard-case-row" type="button" data-dashboard-case-id="${escapeHtml(item.case_id)}">
+        <span class="dashboard-case-risk risk-${riskClass(item.risk_level)}">${riskLabel}</span>
+        <span class="dashboard-case-main">
+          <b>${escapeHtml(item.merchant || "Unknown merchant")}</b>
+          <small>${escapeHtml(amount)} · ${escapeHtml(String(item.txn_id || "").slice(0, 12))}…</small>
+          ${renderProbabilityBar("dashboard-case-progress", item.calibrated_prob)}
+        </span>
+        <span class="dashboard-case-probability">${formatProbability(item.calibrated_prob)}</span>
+        <span class="dashboard-case-arrow">⌄</span>
+      </button>`;
     }).join("")
     : `<p class="dashboard-empty">There are no cases awaiting review.</p>`;
   document.querySelectorAll("[data-dashboard-case-id]").forEach((row) =>
@@ -781,6 +784,13 @@ async function loadDashboard() {
     if (refreshPending && state.token && state.view === "dashboard") void loadDashboard();
   }
 }
+function renderPagination(pageLabel, previousButton, nextButton) {
+  const pageCount = Math.max(1, Math.ceil(state.total / state.pageSize));
+  $(pageLabel).textContent = `${state.page + 1} / ${pageCount}`;
+  $(previousButton).disabled = state.page === 0;
+  $(nextButton).disabled = state.page + 1 >= pageCount;
+}
+
 function renderCases() {
   const query = $("#search-input").value.toLowerCase();
   const risk = $("#risk-filter").value;
@@ -790,15 +800,22 @@ function renderCases() {
   const last = Math.min((state.page + 1) * state.pageSize, state.total);
   $("#result-count").textContent = `${first}-${last} / ${state.total} case${state.total === 1 ? "" : "s"}`;
   $("#cases-body").innerHTML = items.length ? items.map((item) => {
-    const probability = Number(item.calibrated_prob || 0) * 100;
     const date = item.created_at ? new Date(item.created_at).toLocaleDateString("vi-VN") : "—";
-    return `<tr data-case-id="${escapeHtml(item.case_id)}"><td><b class="case-id">#${escapeHtml(item.run_number ?? item.case_id)}</b><div class="txn">${escapeHtml(item.txn_id)}</div></td><td><span class="risk risk-${riskClass(item.risk_level)}">${escapeHtml(titleCase(item.risk_level))}</span></td><td><span class="confidence">${formatProbability(item.calibrated_prob)}</span><span class="confidence-bar"><i style="width:${probability}%"></i></span><small class="score-caption">calibrated probability</small></td><td><span class="status status-${riskClass(item.status)}">${escapeHtml(statusLabel(item.status))}</span></td><td>${date}</td><td>${renderEvidence(item)}</td></tr>`;
+    return `<tr data-case-id="${escapeHtml(item.case_id)}">
+      <td><b class="case-id">#${escapeHtml(item.run_number ?? item.case_id)}</b><div class="txn">${escapeHtml(item.txn_id)}</div></td>
+      <td><span class="risk risk-${riskClass(item.risk_level)}">${escapeHtml(titleCase(item.risk_level))}</span></td>
+      <td>
+        <span class="confidence">${formatProbability(item.calibrated_prob)}</span>
+        ${renderProbabilityBar("confidence-bar", item.calibrated_prob)}
+        <small class="score-caption">calibrated probability</small>
+      </td>
+      <td><span class="status status-${riskClass(item.status)}">${escapeHtml(statusLabel(item.status))}</span></td>
+      <td>${date}</td>
+      <td>${renderEvidence(item)}</td>
+    </tr>`;
   }).join("") : `<tr><td colspan="6" class="empty">No cases match these filters.</td></tr>`;
   document.querySelectorAll("[data-case-id]").forEach((row) => row.addEventListener("click", () => openDetail(row.dataset.caseId)));
-  const pageCount = Math.max(1, Math.ceil(state.total / state.pageSize));
-  $("#page-number").textContent = `${state.page + 1} / ${pageCount}`;
-  $("#prev-page").disabled = state.page === 0;
-  $("#next-page").disabled = state.page + 1 >= pageCount;
+  renderPagination("#page-number", "#prev-page", "#next-page");
 }
 
 function dateInputBoundary(value, nextDay = false) {
@@ -873,10 +890,7 @@ function renderClassifications() {
       openDetail(button.dataset.editCaseId, true);
     })
   );
-  const pageCount = Math.max(1, Math.ceil(state.total / state.pageSize));
-  $("#classification-page").textContent = `${state.page + 1} / ${pageCount}`;
-  $("#classification-prev").disabled = state.page === 0;
-  $("#classification-next").disabled = state.page + 1 >= pageCount;
+  renderPagination("#classification-page", "#classification-prev", "#classification-next");
 }
 async function loadClassifications() {
   const requestId = ++state.classificationRequestId;
@@ -1608,7 +1622,52 @@ $("#simulator-tps").addEventListener("change", async () => {
   }
 });
 $("#release-labels").addEventListener("click", releaseLabels);
-$("#refresh-button").addEventListener("click", loadCurrentView); $("#load-test-batch").addEventListener("click", loadTestBatch); $("#reset-demo-data").addEventListener("click", resetDemoData); $("#dashboard-nav").addEventListener("click", () => setView("dashboard")); $("#dashboard-review-link").addEventListener("click", () => setView("review")); $("#dashboard-view-all").addEventListener("click", () => setView("review")); $("#review-nav").addEventListener("click", () => setView("review")); $("#analytics-nav").addEventListener("click", () => setView("analytics")); $("#classifications-nav").addEventListener("click", () => setView("classifications")); $("#manual-review-nav").addEventListener("click", () => setView("manual-review")); $("#fault-lab-nav").addEventListener("click", () => setView("fault-lab")); $("#fault-lab-submit").addEventListener("click", submitFaultLab); $("#dashboard-search").addEventListener("keydown", (event) => { if (event.key === "Enter") { $("#search-input").value = event.currentTarget.value.trim(); state.page = 0; setView("review"); renderCases(); } }); $("#search-input").addEventListener("input", renderCases); $("#risk-filter").addEventListener("change", renderCases); $("#status-filter").addEventListener("change", renderCases); $("#prev-page").addEventListener("click", () => { if (state.page > 0) { state.page -= 1; loadCases(); } }); $("#next-page").addEventListener("click", () => { if ((state.page + 1) * state.pageSize < state.total) { state.page += 1; loadCases(); } }); $("#classification-prev").addEventListener("click", () => { if (state.page > 0) { state.page -= 1; loadClassifications(); } }); $("#classification-next").addEventListener("click", () => { if ((state.page + 1) * state.pageSize < state.total) { state.page += 1; loadClassifications(); } }); $("#classification-filter").addEventListener("change", () => { state.page = 0; loadClassifications(); }); let classificationSearchTimer; $("#classification-search").addEventListener("input", () => { clearTimeout(classificationSearchTimer); classificationSearchTimer = setTimeout(() => { state.page = 0; loadClassifications(); }, 250); }); $("#close-detail").addEventListener("click", () => closeDetail());
+$("#refresh-button").addEventListener("click", loadCurrentView);
+$("#load-test-batch").addEventListener("click", loadTestBatch);
+$("#reset-demo-data").addEventListener("click", resetDemoData);
+$("#dashboard-nav").addEventListener("click", () => setView("dashboard"));
+for (const id of ["dashboard-review-link", "dashboard-view-all", "review-nav"]) {
+  $(`#${id}`).addEventListener("click", () => setView("review"));
+}
+$("#analytics-nav").addEventListener("click", () => setView("analytics"));
+$("#classifications-nav").addEventListener("click", () => setView("classifications"));
+$("#manual-review-nav").addEventListener("click", () => setView("manual-review"));
+$("#fault-lab-nav").addEventListener("click", () => setView("fault-lab"));
+$("#fault-lab-submit").addEventListener("click", submitFaultLab);
+$("#dashboard-search").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  $("#search-input").value = event.currentTarget.value.trim();
+  state.page = 0;
+  setView("review");
+  renderCases();
+});
+$("#search-input").addEventListener("input", renderCases);
+
+function bindPageButtons(previousButton, nextButton, loadPage) {
+  $(previousButton).addEventListener("click", () => {
+    if (state.page === 0) return;
+    state.page -= 1;
+    void loadPage();
+  });
+  $(nextButton).addEventListener("click", () => {
+    if ((state.page + 1) * state.pageSize >= state.total) return;
+    state.page += 1;
+    void loadPage();
+  });
+}
+bindPageButtons("#prev-page", "#next-page", loadCases);
+bindPageButtons("#classification-prev", "#classification-next", loadClassifications);
+
+const resetClassificationPageAndLoad = () => {
+  state.page = 0;
+  void loadClassifications();
+};
+let classificationSearchTimer;
+$("#classification-search").addEventListener("input", () => {
+  clearTimeout(classificationSearchTimer);
+  classificationSearchTimer = setTimeout(resetClassificationPageAndLoad, 250);
+});
+$("#close-detail").addEventListener("click", () => closeDetail());
 $("#manual-review-prev").addEventListener("click", () => { if (state.manualReviewPage > 0) { state.manualReviewPage -= 1; loadManualReview(); } });
 $("#manual-review-next").addEventListener("click", () => { if ((state.manualReviewPage + 1) * state.pageSize < state.manualReviewTotal) { state.manualReviewPage += 1; loadManualReview(); } });
 $("#fault-lab-kind").addEventListener("change", renderFaultLabComposer);
@@ -1628,7 +1687,13 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && $("#detail-panel").classList.contains("open")) closeDetail();
 });
 const resetCasePageAndLoad = () => { state.page = 0; void loadCases(); };
-["risk-filter", "status-filter", "score-filter", "received-from-filter", "received-to-filter", "evidence-filter", "sort-filter"]
+["risk-filter", "status-filter"].forEach((id) => {
+  $(`#${id}`).addEventListener("change", () => {
+    renderCases();
+    resetCasePageAndLoad();
+  });
+});
+["score-filter", "received-from-filter", "received-to-filter", "evidence-filter", "sort-filter"]
   .forEach((id) => $(`#${id}`).addEventListener("change", resetCasePageAndLoad));
 $("#review-filter-reset").addEventListener("click", () => {
   ["search-input", "risk-filter", "status-filter", "score-filter", "received-from-filter", "received-to-filter", "evidence-filter"]
@@ -1636,16 +1701,33 @@ $("#review-filter-reset").addEventListener("click", () => {
   $("#sort-filter").value = "newest";
   resetCasePageAndLoad();
 });
-["classification-status-filter", "classification-stream-filter", "classification-merchant-filter", "classification-score-filter", "classification-sort-filter"]
-  .forEach((id) => $(`#${id}`).addEventListener("change", () => { state.page = 0; void loadClassifications(); }));
+["classification-filter", "classification-status-filter", "classification-stream-filter", "classification-merchant-filter", "classification-score-filter", "classification-sort-filter"]
+  .forEach((id) => $(`#${id}`).addEventListener("change", resetClassificationPageAndLoad));
 $("#classification-filter-reset").addEventListener("click", () => {
   ["classification-search", "classification-filter", "classification-status-filter", "classification-stream-filter", "classification-merchant-filter", "classification-score-filter"]
     .forEach((id) => { $(`#${id}`).value = ""; });
   $("#classification-sort-filter").value = "newest";
-  state.page = 0;
-  void loadClassifications();
+  resetClassificationPageAndLoad();
 });
-$("#export-button").addEventListener("click", () => { const csv = ["case_id,txn_id,risk_level,confidence,status", ...state.cases.map((item) => `${item.case_id},${item.txn_id},${item.risk_level},${item.calibrated_prob},${item.status}`)].join("\n"); const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); link.download = "fraud-cases.csv"; link.click(); });
+function downloadCsv(filename, columns, rows) {
+  const csv = [columns, ...rows]
+    .map((row) => row.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(","))
+    .join("\r\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+$("#export-button").addEventListener("click", () => {
+  const columns = ["case_id", "txn_id", "risk_level", "confidence", "status"];
+  const rows = state.cases.map((item) => [
+    item.case_id, item.txn_id, item.risk_level, item.calibrated_prob, item.status,
+  ]);
+  downloadCsv("fraud-cases.csv", columns, rows);
+});
 $("#export-classifications").addEventListener("click", () => {
   const columns = ["case_id", "transaction_id", "merchant", "category", "risk_level", "model_probability", "decision", "status", "reviewer", "role", "note", "amount", "city", "region", "decided_at"];
   const rows = state.classifications.map((item) => [
@@ -1653,13 +1735,6 @@ $("#export-classifications").addEventListener("click", () => {
     item.calibrated_prob, decisionLabel(item.action), item.status, item.actor,
     item.role, item.note, item.amount, item.city, item.region, item.decided_at,
   ]);
-  const csv = [columns, ...rows].map((row) =>
-    row.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(",")
-  ).join("\r\n");
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  link.download = "manual-classifications.csv";
-  link.click();
-  URL.revokeObjectURL(link.href);
+  downloadCsv("manual-classifications.csv", columns, rows);
 });
 showIntro();
