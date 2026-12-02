@@ -30,6 +30,22 @@ test('missing or invalid probability is not presented as zero; rounding stays ex
   assert.equal(view.probability(0.000001), '<0.01%');
 });
 
+test('dashboard probability display escapes bounds and omits the bar for missing values', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const formatterCode = app.slice(app.indexOf('const formatProbability'), app.indexOf('const statusLabel'));
+  const escapeHtml = (value) => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const { label, bar } = vm.runInNewContext(
+    `${formatterCode}; ({label: formatProbability, bar: renderProbabilityBar})`,
+    { window: { RiskReview: view }, escapeHtml },
+  );
+  assert.equal(label(null), 'Not available');
+  assert.equal(bar('confidence-bar', null), '');
+  assert.equal(bar('confidence-bar', 2), '');
+  assert.equal(label(0), '0%');
+  assert.match(bar('confidence-bar', 0), /width:0%/);
+  assert.equal(label(0.000001), '&lt;0.01%');
+});
+
 test('overview uses dashboard number formatting, retains copy target and invents no currency', () => {
   const html = view.renderOverview(example);
   assert.match(html, /780.52/);
@@ -250,7 +266,7 @@ test('model details show input data, prompt and playbook versions for traceabili
 
 test('drift panel ranks features, shows status and escapes server text', () => {
   const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
-  const functionText = app.slice(app.indexOf('const DRIFT_REFRESH_MS'), app.indexOf('async function loadDrift('));
+  const functionText = app.slice(app.indexOf('const MONITORING_REFRESH_MS'), app.indexOf('async function loadMonitoringPanel('));
   const elements = {};
   const $ = (selector) => (elements[selector] ||= { innerHTML: '', textContent: '', className: '' });
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
@@ -284,7 +300,7 @@ test('drift panel ranks features, shows status and escapes server text', () => {
 
 test('online detection panel shows delayed-label recall and pending labels', () => {
   const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
-  const functionText = app.slice(app.indexOf('const DRIFT_REFRESH_MS'), app.indexOf('async function loadPerformance('));
+  const functionText = app.slice(app.indexOf('const MONITORING_REFRESH_MS'), app.indexOf('function loadPerformance('));
   const elements = {};
   const $ = (selector) => (elements[selector] ||= { innerHTML: '', textContent: '', className: '' });
   const escapeHtml = (value) => String(value ?? '');

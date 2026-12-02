@@ -25,9 +25,14 @@ window.RiskReview = (() => {
     ESCALATED: "Escalated", CLOSED: "Closed", CONFIRMED_FRAUD: "Confirmed fraud",
     CONFIRMED_SIMULATED: "Confirmed Simulated", DISMISSED: "Dismissed / safe", RETURNED: "Returned" };
 
-  function probability(value) {
+  function probabilityValue(value) {
     const prob = numeric(value);
-    if (prob === null || prob < 0 || prob > 1) return "Not available";
+    return prob !== null && prob >= 0 && prob <= 1 ? prob : null;
+  }
+
+  function probability(value) {
+    const prob = probabilityValue(value);
+    if (prob === null) return "Not available";
     if (prob > 0 && prob < 0.00005) return "<0.01%";
     if (prob < 1 && prob >= 0.99995) return ">99.99%";
     return `${number(prob * 100)}%`;
@@ -131,5 +136,5 @@ window.RiskReview = (() => {
       ${item.trace_id ? `<div><dt>Trace ID</dt><dd>${escape(item.trace_id)}</dd></div>` : ""}</dl></div></details>`;
   }
 
-  return Object.freeze({ probability, featureValue, renderOverview, renderSignals, renderTechnicalDetails });
+  return Object.freeze({ probability, probabilityValue, featureValue, renderOverview, renderSignals, renderTechnicalDetails });
 })();
