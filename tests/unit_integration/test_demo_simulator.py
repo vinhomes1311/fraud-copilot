@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 
 import pytest
+from fastapi import HTTPException
 
 from analyst_api.auth import User
 from analyst_api.routes import demo
@@ -454,3 +455,211 @@ async def test_replay_from_the_start_waits_for_the_card_history(monkeypatch):
     finally:
         state.redis = previous_redis
     assert calls == [0]
+
+
+# ------------------------------------------------- the replay remembers its place in the file
+def _replay_file(tmp_path, rows=25):
+    path = tmp_path / "fraudTest.csv"
+    lines = [",trans_num,amt,city_pop,job"]          # like fraudTest.csv: unnamed index column
+    lines += [f'{i},t{i:03d},{i}.5,{1000 + i},"Engineer, {i}"' for i in range(rows)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _read_from_the_start(path, offset, batch_size):
+    """The old behaviour: open the file and skip ``offset`` rows every time."""
+    import csv
+    with path.open(newline="", encoding="utf-8") as source:
+        rows = list(csv.DictReader(source))[offset:offset + batch_size]
+    return [demo._parse_row(row) for row in rows]
+
+
+@pytest.fixture
+def cursor(tmp_path, monkeypatch):
+    path = _replay_file(tmp_path)
+    monkeypatch.setattr(demo, "DATASET_PATH", path)
+    fresh = demo._DatasetCursor()
+    monkeypatch.setattr(demo, "_dataset_cursor", fresh)
+    yield fresh, path
+    fresh.close()
+
+
+def test_consecutive_batches_continue_without_reopening_the_file(cursor):
+    state_, path = cursor
+    batches = [demo._read_batch(offset, 7) for offset in (0, 7, 14, 21)]
+    assert batches == [_read_from_the_start(path, offset, 7) for offset in (0, 7, 14, 21)]
+    assert [len(batch) for batch in batches] == [7, 7, 7, 4]
+    assert batches[0][0] == {"trans_num": "t000", "amt": 0.5, "city_pop": 1000, "job": "Engineer, 0"}
+    assert state_.opened == 1 and state_.position == 25
+    assert demo._read_batch(25, 7) == []          # end of the file: has_more becomes false
+
+
+def test_going_back_reopens_and_jumping_ahead_skips(cursor):
+    state_, path = cursor
+    demo._read_batch(0, 10)
+    assert demo._read_batch(3, 2) == _read_from_the_start(path, 3, 2)      # Reset / earlier offset
+    assert state_.opened == 2
+    assert demo._read_batch(20, 3) == _read_from_the_start(path, 20, 3)    # skip forward, same handle
+    assert state_.opened == 2 and state_.position == 23
+    assert demo._read_batch(40, 3) == []                                    # past the end
+    assert demo._read_batch(0, 0) == []
+
+
+def test_a_changed_file_is_reopened(cursor):
+    state_, path = cursor
+    demo._read_batch(0, 5)
+    path.write_text("trans_num,amt\nnew-0,1\nnew-1,2\n", encoding="utf-8")
+    assert [row["trans_num"] for row in demo._read_batch(0, 5)] == ["new-0", "new-1"]
+    assert state_.opened == 2
+
+
+def test_a_failed_read_forgets_the_position(cursor, monkeypatch):
+    state_, path = cursor
+    demo._read_batch(0, 5)
+
+    def broken(raw):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(demo, "_parse_row", broken)
+    with pytest.raises(OSError):
+        demo._read_batch(5, 5)
+    assert state_.handle is None and state_.position == 0
+    monkeypatch.undo()
+    monkeypatch.setattr(demo, "DATASET_PATH", path)
+    monkeypatch.setattr(demo, "_dataset_cursor", state_)
+    assert demo._read_batch(5, 5) == _read_from_the_start(path, 5, 5)     # the retry reopens
+
+
+# ------------------------------------------------------------ one batch, two Redis round trips
+class FakePipeline:
+    def __init__(self, redis):
+        self.redis, self.commands = redis, []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def set(self, key, value, nx=False, ex=None):
+        self.commands.append((key, value, nx, ex))
+        return self
+
+    async def execute(self):
+        self.redis.round_trips += 1
+        results = []
+        for key, value, nx, ex in self.commands:
+            fresh = not (nx and key in self.redis.values)
+            if fresh:
+                self.redis.values[key] = value
+            results.append(True if fresh else None)
+        return results
+
+
+class BatchRedis:
+    def __init__(self, existing=()):
+        self.values = {key: "1" for key in existing}
+        self.round_trips = 0
+        self.deleted = []
+
+    def pipeline(self, transaction=True):
+        assert transaction is False
+        return FakePipeline(self)
+
+    async def delete(self, *keys):
+        self.deleted.extend(keys)
+        for key in keys:
+            self.values.pop(key, None)
+
+
+class BatchQueue:
+    def __init__(self, fail=False):
+        self.batches, self.fail = [], fail
+        self.ready = "ml_jobs:ready"
+
+    async def publish_many(self, envs):
+        if self.fail:
+            raise ConnectionError("redis down")
+        self.batches.append(envs)
+
+
+class ExistsDb:
+    def __init__(self, has_rows=True):
+        self.has_rows = has_rows
+
+    async def rfetchval(self, sql):
+        assert "EXISTS" in sql
+        return self.has_rows
+
+
+def _batch_file(tmp_path):
+    path = tmp_path / "fraudTest.csv"
+    path.write_text(",trans_num,amt,is_fraud\n0,a,1,0\n1,,2,0\n2,b,3,1\n3,c,4,0\n4,a,5,0\n5,d,6,1\n",
+                    encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def batch_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo, "DATASET_PATH", _batch_file(tmp_path))
+    monkeypatch.setattr(demo, "_dataset_cursor", demo._DatasetCursor())
+    previous = (state.redis, state.db, state.ml_queue)
+    yield
+    demo._dataset_cursor.close()
+    state.redis, state.db, state.ml_queue = previous
+
+
+@pytest.mark.asyncio
+async def test_batch_is_reserved_and_published_in_two_round_trips(batch_env):
+    state.redis, state.db, state.ml_queue = BatchRedis(existing={"idem:txn:c"}), ExistsDb(), BatchQueue()
+    result = await demo._enqueue_test_batch(6, 0)
+    # No trans_num (row 1), already sent (c) and a repeat inside the batch (second a) are skipped.
+    assert result == {"queued": 3, "skipped": 3, "next_offset": 6, "has_more": True}
+    assert state.redis.round_trips == 1 and len(state.ml_queue.batches) == 1
+    jobs = state.ml_queue.batches[0]
+    assert [job.payload["txn_id"] for job in jobs] == ["a", "b", "d"]        # file order kept
+    assert all("is_fraud" not in job.payload["raw"] for job in jobs)
+    assert all(job.trace_id == job.payload["txn_id"] and job.priority == 1 for job in jobs)
+
+
+@pytest.mark.asyncio
+async def test_failed_publish_releases_the_reserved_keys(batch_env):
+    state.redis, state.db, state.ml_queue = BatchRedis(), ExistsDb(), BatchQueue(fail=True)
+    with pytest.raises(HTTPException) as exc:
+        await demo._enqueue_test_batch(3, 0)
+    assert exc.value.status_code == 503
+    assert sorted(state.redis.deleted) == ["idem:txn:a", "idem:txn:b"]
+    assert "idem:txn:a" not in state.redis.values                            # can be sent again
+
+
+@pytest.mark.asyncio
+async def test_an_emptied_database_restarts_the_replay_from_the_first_row(batch_env):
+    state.redis, state.db, state.ml_queue = BatchRedis(), ExistsDb(has_rows=False), BatchQueue()
+    result = await demo._enqueue_test_batch(2, 4)
+    assert result["next_offset"] == 2
+    assert [job.payload["txn_id"] for job in state.ml_queue.batches[0]] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_publish_many_keeps_the_batch_in_order_with_one_zadd(monkeypatch):
+    from fraud_common.queues import PRIORITY_STEP, ReliableQueue
+    from fraud_common.schemas import JobEnvelope
+
+    calls = []
+
+    class ZaddRedis:
+        def register_script(self, _script):
+            return None
+
+        async def zadd(self, key, mapping):
+            calls.append((key, mapping))
+
+    queue = ReliableQueue(ZaddRedis(), "ml_jobs")
+    monkeypatch.setattr("fraud_common.queues.time.time", lambda: 1000.0)
+    envs = [JobEnvelope(job_type="score_transaction", priority=1, trace_id=f"t{i}", payload={"i": i})
+            for i in range(3)]
+    await queue.publish_many(envs)
+    await queue.publish_many([])                                             # nothing to send
+    assert len(calls) == 1 and calls[0][0] == "ml_jobs:ready"
+    scores = list(calls[0][1].values())
+    assert scores == [PRIORITY_STEP + 1_000_000 + i for i in range(3)]
