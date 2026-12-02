@@ -50,6 +50,8 @@ const state = {
   faultLabPreviewTxnId: null,
   driftLoadedAt: 0,
   driftLoading: false,
+  performanceLoadedAt: 0,
+  performanceLoading: false,
 };
 const $ = (selector) => document.querySelector(selector);
 let revealObserver = null;
@@ -638,6 +640,78 @@ async function loadDrift(force = false) {
     state.driftLoading = false;
   }
 }
+const PERFORMANCE_STATUS = {
+  ok: ["stable", "On target"],
+  below_target: ["significant", "Recall below target"],
+  insufficient_labels: ["insufficient_data", "Not enough labels"],
+};
+function formatLag(seconds) {
+  const value = Number(seconds);
+  if (seconds === null || seconds === undefined || !Number.isFinite(value)) return "—";
+  if (value < 120) return `${Math.round(value)} s`;
+  if (value < 7200) return `${Math.round(value / 60)} min`;
+  return `${(value / 3600).toLocaleString("en-US", { maximumFractionDigits: 1 })} h`;
+}
+function renderPerformance(report) {
+  const formatter = new Intl.NumberFormat("en-US");
+  const [tone, label] = PERFORMANCE_STATUS[report.status] || PERFORMANCE_STATUS.insufficient_labels;
+  const badge = $("#dashboard-performance-status");
+  badge.className = `drift-status drift-${tone}`;
+  badge.textContent = label;
+  const labels = report.labels || {};
+  const routing = report.routing || {};
+  const unscored = report.unscored || {};
+  const count = (value) => formatter.format(Number(value) || 0);
+  if (!Number(labels.labelled)) {
+    $("#dashboard-performance").innerHTML = `<p class="dashboard-empty">No ground-truth labels yet · ${count(labels.pending)} scored transactions are waiting for theirs. Press “Send labels” to release the labels of the oldest ones, or run the CLI simulator with --label-delay-s.</p>`;
+    return;
+  }
+  $("#dashboard-performance").innerHTML = `
+    <div class="drift-summary">
+      <div><small>Recall · Medium + High</small><strong>${driftPercent(routing.recall, 1)}</strong><span>${count(routing.true_positives)} of ${count(routing.frauds)} labelled frauds sent to review · target ${driftPercent(report.target_recall, 0)}</span></div>
+      <div><small>Precision · Medium + High</small><strong>${driftPercent(routing.precision, 1)}</strong><span>${count(routing.false_positives)} false alerts · review rate ${driftPercent(routing.review_rate)}</span></div>
+      <div><small>Missed frauds (routed Low)</small><strong>${count(routing.false_negatives)}</strong><span>High-risk recall ${driftPercent(routing.high_recall, 1)}${Number(unscored.frauds) ? ` · ${count(unscored.frauds)} unscored frauds sent to manual review` : ""}</span></div>
+      <div><small>Labels arrived</small><strong>${driftPercent(labels.coverage, 1)}</strong><span>${count(labels.labelled)} labelled · ${count(labels.pending)} pending · lag p50 ${formatLag(labels.lag_seconds?.p50)}, p95 ${formatLag(labels.lag_seconds?.p95)}</span></div>
+    </div>
+    <p class="drift-footnote">Figures use the ${count(labels.evaluated)} most recently scored transactions that have a label. Labels are stored apart from scoring: the model and the LLM never see them. Recall is only judged once at least ${count(report.min_labelled_frauds)} labelled frauds are in the window. “Send labels” releases the oldest unlabelled transactions in time order until 100 frauds are covered; legit ones in that period are labelled too so false alerts can be counted.</p>`;
+}
+async function loadPerformance(force = false) {
+  if (state.performanceLoading || (!force && Date.now() - state.performanceLoadedAt < DRIFT_REFRESH_MS)) return;
+  state.performanceLoading = true;
+  try {
+    const report = await api("/monitoring/performance");
+    state.performanceLoadedAt = Date.now();
+    if (state.view === "dashboard") renderPerformance(report);
+  } catch (error) {
+    state.performanceLoadedAt = Date.now();
+    if (state.view === "dashboard") {
+      $("#dashboard-performance-status").className = "drift-status drift-insufficient_data";
+      $("#dashboard-performance-status").textContent = "Unavailable";
+      $("#dashboard-performance").innerHTML = `<p class="dashboard-empty">Label monitoring unavailable: ${escapeHtml(error.message)}</p>`;
+    }
+  } finally {
+    state.performanceLoading = false;
+  }
+}
+async function releaseLabels() {
+  const button = $("#release-labels");
+  button.disabled = true;
+  try {
+    const result = await api("/demo/labels", { method: "POST", body: JSON.stringify({ frauds: 100 }) });
+    const formatter = new Intl.NumberFormat("en-US");
+    const day = (value) => (value ? new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) : "—");
+    if (!result.labelled) {
+      showToast("No scored simulator transactions are waiting for a label. Run the simulator first.");
+    } else {
+      showToast(`Released ${formatter.format(result.labelled)} labels (${formatter.format(result.frauds)} frauds) for transactions ${day(result.from)} → ${day(result.to)} UTC${result.exhausted ? " · all scored transactions now have a label" : ""}`);
+    }
+    await loadPerformance(true);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
 function renderDashboard(data) {
   const summary = data.summary || {};
   const total = Number(summary.total_scored) || 0;
@@ -666,6 +740,7 @@ function renderDashboard(data) {
   renderSignalHealth(data.signal_health || {});
   void loadMlOperations();
   void loadDrift(!$("#dashboard-drift .drift-summary"));
+  void loadPerformance(!$("#dashboard-performance .drift-summary"));
 
   const cases = data.recent_cases || [];
   $("#dashboard-recent-cases").innerHTML = cases.length
@@ -1223,8 +1298,9 @@ function applySimulatorState(simulator, broadcast = true) {
   const cutoff = sampledAt - SIMULATOR_CHART_WINDOW_SECONDS * 1000;
   state.simulatorHistory = state.simulatorHistory.filter((point) => point.timestamp >= cutoff);
   if (state.view === "dashboard") renderSimulatorChart();
-  $("#simulator-actual-tps").textContent =
-    `New cases (5-sec avg): ${Number(simulator.open_cases_per_second || 0).toLocaleString("en-US", { maximumFractionDigits: 1 })} / sec`;
+  $("#simulator-actual-tps").textContent = simulator.history_loading && simulator.running && !simulator.offset
+    ? "Loading 7 days of card history before the replay…"
+    : `New cases (5-sec avg): ${Number(simulator.open_cases_per_second || 0).toLocaleString("en-US", { maximumFractionDigits: 1 })} / sec`;
   localStorage.setItem("fraud_test_offset", String(state.testOffset));
   localStorage.setItem("fraud_simulator_tps", String(state.simulatorTps));
   if (!state.simulatorTpsInputDirty) $("#simulator-tps").value = String(state.simulatorTps);
@@ -1531,6 +1607,7 @@ $("#simulator-tps").addEventListener("change", async () => {
     showToast(error.message);
   }
 });
+$("#release-labels").addEventListener("click", releaseLabels);
 $("#refresh-button").addEventListener("click", loadCurrentView); $("#load-test-batch").addEventListener("click", loadTestBatch); $("#reset-demo-data").addEventListener("click", resetDemoData); $("#dashboard-nav").addEventListener("click", () => setView("dashboard")); $("#dashboard-review-link").addEventListener("click", () => setView("review")); $("#dashboard-view-all").addEventListener("click", () => setView("review")); $("#review-nav").addEventListener("click", () => setView("review")); $("#analytics-nav").addEventListener("click", () => setView("analytics")); $("#classifications-nav").addEventListener("click", () => setView("classifications")); $("#manual-review-nav").addEventListener("click", () => setView("manual-review")); $("#fault-lab-nav").addEventListener("click", () => setView("fault-lab")); $("#fault-lab-submit").addEventListener("click", submitFaultLab); $("#dashboard-search").addEventListener("keydown", (event) => { if (event.key === "Enter") { $("#search-input").value = event.currentTarget.value.trim(); state.page = 0; setView("review"); renderCases(); } }); $("#search-input").addEventListener("input", renderCases); $("#risk-filter").addEventListener("change", renderCases); $("#status-filter").addEventListener("change", renderCases); $("#prev-page").addEventListener("click", () => { if (state.page > 0) { state.page -= 1; loadCases(); } }); $("#next-page").addEventListener("click", () => { if ((state.page + 1) * state.pageSize < state.total) { state.page += 1; loadCases(); } }); $("#classification-prev").addEventListener("click", () => { if (state.page > 0) { state.page -= 1; loadClassifications(); } }); $("#classification-next").addEventListener("click", () => { if ((state.page + 1) * state.pageSize < state.total) { state.page += 1; loadClassifications(); } }); $("#classification-filter").addEventListener("change", () => { state.page = 0; loadClassifications(); }); let classificationSearchTimer; $("#classification-search").addEventListener("input", () => { clearTimeout(classificationSearchTimer); classificationSearchTimer = setTimeout(() => { state.page = 0; loadClassifications(); }, 250); }); $("#close-detail").addEventListener("click", () => closeDetail());
 $("#manual-review-prev").addEventListener("click", () => { if (state.manualReviewPage > 0) { state.manualReviewPage -= 1; loadManualReview(); } });
 $("#manual-review-next").addEventListener("click", () => { if ((state.manualReviewPage + 1) * state.pageSize < state.manualReviewTotal) { state.manualReviewPage += 1; loadManualReview(); } });

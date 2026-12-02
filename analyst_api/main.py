@@ -79,6 +79,10 @@ async def lifespan(app: FastAPI):
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS data_version TEXT",
         "ALTER TABLE case_briefs ADD COLUMN IF NOT EXISTS playbook_version TEXT",
         "CREATE INDEX IF NOT EXISTS idx_scoring_scored_at ON scoring_results (scored_at DESC)",
+        # Delayed ground-truth labels; same as db/migrations/005.
+        """CREATE TABLE IF NOT EXISTS ground_truth_labels (
+             txn_id TEXT PRIMARY KEY, is_fraud BOOLEAN NOT NULL, label_source TEXT,
+             observed_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
     ):
         await state.db.wexec(statement)
 
@@ -94,6 +98,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(state.llm_queue.gauge_loop(stop)),
         asyncio.create_task(demo.run_simulator(stop)),
         asyncio.create_task(monitoring.drift_loop(stop)),
+        asyncio.create_task(demo.warm_label_cache()),
+        asyncio.create_task(demo.ensure_demo_history()),
     ]
     try:
         yield

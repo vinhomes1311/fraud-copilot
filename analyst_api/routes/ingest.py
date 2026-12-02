@@ -5,12 +5,14 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from fraud_common.data_version import normalize_data_version
-from fraud_common.metrics import LABEL_LEAK_DROPPED
+from fraud_common.metrics import LABEL_LEAK_DROPPED, LABELS_RECEIVED
 from fraud_common.schemas import JOB_SCORE_TRANSACTION, JobEnvelope, ScoreTransactionPayload
 
-from ..auth import current_user, require_simulator, simulator_or_user
+from ..audit import write_audit
+from ..auth import current_user, require_simulator, simulator_or_admin, simulator_or_user
 from ..state import state
 
 router = APIRouter(tags=["ingest"])
@@ -97,3 +99,41 @@ async def get_result(txn_id: str):
     if row is None:
         return JSONResponse({"txn_id": txn_id, "status": "PENDING"}, status_code=202)
     return dict(row)
+
+
+# ------------------------------------------------------- delayed ground truth
+MAX_LABEL_BATCH = 5000
+
+LABEL_UPSERT = """INSERT INTO ground_truth_labels (txn_id, is_fraud, label_source) VALUES ($1,$2,$3)
+    ON CONFLICT (txn_id) DO UPDATE SET is_fraud=EXCLUDED.is_fraud, label_source=EXCLUDED.label_source"""
+
+
+class GroundTruthLabel(BaseModel):
+    txn_id: str = Field(min_length=1, max_length=128)
+    is_fraud: bool
+
+
+class LabelBatch(BaseModel):
+    labels: list[GroundTruthLabel] = Field(min_length=1, max_length=MAX_LABEL_BATCH)
+    source: str = Field("simulator", min_length=1, max_length=64)
+
+
+@router.post("/labels", status_code=202)
+async def ingest_labels(body: LabelBatch, actor: str = Depends(simulator_or_admin)):
+    """Nhãn thật về trễ (ASM-03). Chỉ dùng cho đánh giá online: lưu vào bảng riêng
+    mà scoring và LLM không đọc, nên không ảnh hưởng tới kết quả đã chấm."""
+    async with state.db.write_tx() as conn:
+        frauds = await store_labels(conn, [(item.txn_id, item.is_fraud) for item in body.labels],
+                                    actor=actor, source=body.source)
+    return {"received": len(body.labels), "frauds": frauds}
+
+
+async def store_labels(conn, labels: list[tuple[str, bool]], *, actor: str, source: str) -> int:
+    """Upsert ``(txn_id, is_fraud)`` pairs and audit the batch; returns the fraud count."""
+    frauds = sum(label for _, label in labels)
+    await conn.executemany(LABEL_UPSERT, [(txn_id, label, source) for txn_id, label in labels])
+    await write_audit(conn, actor=actor, event="labels.received", entity="ground_truth_labels",
+                      entity_id=source, detail={"count": len(labels), "frauds": frauds})
+    LABELS_RECEIVED.labels("fraud").inc(frauds)
+    LABELS_RECEIVED.labels("legit").inc(len(labels) - frauds)
+    return frauds

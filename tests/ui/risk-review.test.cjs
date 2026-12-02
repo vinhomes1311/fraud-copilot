@@ -281,3 +281,31 @@ test('drift panel ranks features, shows status and escapes server text', () => {
   assert.match(elements['#dashboard-drift'].innerHTML, /No scored transactions yet/);
   assert.equal(elements['#dashboard-drift-status'].textContent, 'Not enough data');
 });
+
+test('online detection panel shows delayed-label recall and pending labels', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const functionText = app.slice(app.indexOf('const DRIFT_REFRESH_MS'), app.indexOf('async function loadPerformance('));
+  const elements = {};
+  const $ = (selector) => (elements[selector] ||= { innerHTML: '', textContent: '', className: '' });
+  const escapeHtml = (value) => String(value ?? '');
+  const render = vm.runInNewContext(`${functionText}; renderPerformance`, { $, escapeHtml, Intl, Number, Math });
+  render({
+    status: 'below_target', target_recall: 0.9, min_labelled_frauds: 20,
+    labels: { evaluated: 4200, labelled: 4200, pending: 800, coverage: 0.84, lag_seconds: { p50: 31, p95: 5400 } },
+    routing: { frauds: 40, true_positives: 34, false_negatives: 6, false_positives: 12, recall: 0.85,
+      precision: 0.739, high_recall: 0.7, review_rate: 0.011 },
+    unscored: { labelled: 3, frauds: 2 },
+  });
+  const html = elements['#dashboard-performance'].innerHTML;
+  assert.equal(elements['#dashboard-performance-status'].textContent, 'Recall below target');
+  assert.match(elements['#dashboard-performance-status'].className, /drift-significant/);
+  assert.match(html, /85%/);
+  assert.match(html, /34 of 40 labelled frauds/);
+  assert.match(html, /target 90%/);
+  assert.match(html, /2 unscored frauds sent to manual review/);
+  assert.match(html, /800 pending · lag p50 31 s, p95 90 min/);
+
+  render({ status: 'insufficient_labels', labels: { evaluated: 0, labelled: 0, pending: 300 }, routing: {} });
+  assert.match(elements['#dashboard-performance'].innerHTML, /No ground-truth labels yet · 300 scored transactions are waiting/);
+  assert.equal(elements['#dashboard-performance-status'].textContent, 'Not enough labels');
+});

@@ -3089,6 +3089,8 @@ body { background: #fff7f8; }
 .drift-bar i { display: block; height: 100%; border-radius: inherit; background: currentColor; }
 .drift-feature > strong { color: #5b5566; font: 700 11px "Space Grotesk"; text-align: right; min-width: 38px; }
 .drift-footnote { color: #9c96a2; font-size: 9px; line-height: 1.5; }
+.performance-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
+.performance-actions .secondary-button { padding: 6px 10px; font-size: 11px; white-space: nowrap; }
 @media (max-width: 900px) {
   .drift-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .drift-feature-list { grid-template-columns: minmax(0, 1fr); }

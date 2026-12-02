@@ -7,7 +7,9 @@ import errno
 import json
 import logging
 import secrets
+import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -16,14 +18,21 @@ from pydantic import BaseModel, Field
 
 from fraud_common.data_version import file_data_version
 from fraud_common.schemas import JOB_SCORE_TRANSACTION, JobEnvelope, ScoreTransactionPayload, Role
+from simulator.history import HISTORY_TRACE_ID, parse_time, select_history, write_history
 
 from ..auth import User, require_roles
 from ..state import state
+from .ingest import store_labels
 
 router = APIRouter(prefix="/demo", tags=["demo"])
 demo_user = require_roles(Role.ANALYST, Role.RISK_LEAD)
 logger = logging.getLogger(__name__)
 DATASET_PATH = Path(__file__).resolve().parents[2] / "data" / "fraudTest.csv"
+TRAIN_PATH = DATASET_PATH.parent / "fraudTrain.csv"
+HISTORY_DAYS = 7.0
+# Set once the card history before the replay start is in the database (or
+# could not be loaded); the replay waits for it before its first batch.
+history_ready = asyncio.Event()
 SIMULATOR_STATE_KEY = "demo:simulator:state"
 SIMULATOR_LOCK_KEY = "demo:simulator:producer-lock"
 SIMULATOR_MAX_TPS = 1000
@@ -69,6 +78,26 @@ for _, raw in ipairs(jobs) do
 end
 return {removed, active}
 """
+
+
+LABEL_FRAUDS_PER_RELEASE = 100
+LABEL_CANDIDATE_CHUNK = 20000
+_fraud_ids_cache: dict[str, object] = {"key": None, "ids": frozenset()}
+_fraud_ids_lock = threading.Lock()
+
+# Oldest scored demo transactions that still have no label, in data-time order.
+_UNLABELLED_DEMO_SQL = """SELECT t.txn_id, t.txn_time
+    FROM transactions t
+    JOIN scoring_results s ON s.txn_id = t.txn_id
+    LEFT JOIN ground_truth_labels g ON g.txn_id = t.txn_id
+    WHERE t.trace_id = t.txn_id AND t.txn_time IS NOT NULL AND g.txn_id IS NULL
+      AND (t.txn_time, t.txn_id) > ($1, $2)
+    ORDER BY t.txn_time, t.txn_id
+    LIMIT $3"""
+
+
+class LabelRelease(BaseModel):
+    frauds: int = Field(LABEL_FRAUDS_PER_RELEASE, ge=1, le=1000)
 
 
 class SimulatorControl(BaseModel):
@@ -143,6 +172,132 @@ async def get_simulator_state(
 
     await _initialize_simulator_state(initial_offset, initial_tps)
     return await _read_simulator_state()
+
+
+def _fraud_transaction_ids() -> frozenset[str]:
+    """``trans_num`` of every fraud in the replayed dataset; cached until the file changes.
+
+    Reading the 555k-row file takes several seconds, so the API warms this at
+    startup (``warm_label_cache``) and the lock stops two presses reading it twice.
+    """
+    stat = DATASET_PATH.stat()
+    key = f"{stat.st_mtime_ns}:{stat.st_size}"
+    with _fraud_ids_lock:
+        if _fraud_ids_cache["key"] != key:
+            _fraud_ids_cache.update(key=key, ids=_read_fraud_ids())
+    return _fraud_ids_cache["ids"]  # type: ignore[return-value]
+
+
+def _read_fraud_ids() -> frozenset[str]:
+    with DATASET_PATH.open(newline="", encoding="utf-8") as source:
+        reader = csv.reader(source)
+        header = next(reader)
+        txn, label = header.index("trans_num"), header.index("is_fraud")
+        return frozenset(row[txn] for row in reader
+                         if len(row) > label and row[label].strip() in {"1", "1.0"})
+
+
+def _replay_start() -> datetime:
+    """Time of the first transaction the web replay sends (offset 0)."""
+    with DATASET_PATH.open(newline="", encoding="utf-8") as source:
+        return parse_time(next(csv.DictReader(source))["trans_date_trans_time"])
+
+
+async def ensure_demo_history() -> int:
+    """Load the card history that precedes the web replay, once per database.
+
+    Training computed history features over each card's full past (fraudTest
+    rows see fraudTrain). The replay starts at the first fraudTest row on an
+    empty database, where every card would look new. This writes the last
+    ``HISTORY_DAYS`` of fraudTrain before that row, plus each card's last
+    earlier transaction (simulator.history). The rows are history only: not
+    scored, no case, and Reset keeps them.
+    """
+    try:
+        if state.db is None or not DATASET_PATH.exists() or not TRAIN_PATH.exists():
+            logger.warning("Card history not loaded: dataset or database is missing")
+            return 0
+        start = await asyncio.to_thread(_replay_start)
+        window_start = start - timedelta(days=HISTORY_DAYS)
+        loaded = await state.db.rfetchval(
+            """SELECT EXISTS (SELECT 1 FROM transactions
+                              WHERE trace_id = $1 AND txn_time >= $2 AND txn_time < $3)""",
+            HISTORY_TRACE_ID, window_start, start)
+        if loaded:
+            return 0
+        rows = await asyncio.to_thread(select_history, [TRAIN_PATH], start, HISTORY_DAYS)
+        written = await write_history(state.db, rows)
+        logger.info("Loaded card history for the web replay",
+                    extra={"ctx": {"rows": written, "before": start.isoformat()}})
+        return written
+    except Exception:
+        logger.exception("Could not load card history for the web replay")
+        return 0
+    finally:
+        history_ready.set()
+
+
+async def warm_label_cache() -> None:
+    """Read the fraud ids in the background at startup so the first press is fast."""
+    if not DATASET_PATH.exists():
+        return
+    try:
+        await asyncio.to_thread(_fraud_transaction_ids)
+    except Exception:
+        logger.exception("Could not preload fraud labels for the demo dataset")
+
+
+@router.post("/labels")
+async def release_delayed_labels(
+    body: LabelRelease | None = None,
+    user: User = Depends(demo_user),
+) -> dict[str, int | str | bool | None]:
+    """Simulate delayed ground truth for the web replay.
+
+    Labels the oldest scored demo transactions that have no label yet, in
+    transaction-time order, up to and including the N-th fraud (default 100).
+    Legit transactions in that period are labelled too; otherwise false alerts
+    could never be counted. Labels go to ``ground_truth_labels`` only, which
+    scoring and the LLM never read.
+    """
+    if state.db is None:
+        raise HTTPException(503, "Hệ thống chưa sẵn sàng")
+    if not DATASET_PATH.exists():
+        raise HTTPException(503, "Không tìm thấy data/fraudTest.csv")
+    target = (body or LabelRelease()).frauds
+    fraud_ids = await asyncio.to_thread(_fraud_transaction_ids)
+
+    picked: list[tuple[str, bool]] = []
+    frauds = 0
+    first = last = None
+    cursor = (datetime(1970, 1, 1, tzinfo=timezone.utc), "")
+    exhausted = False
+    while frauds < target:
+        rows = await state.db.rfetch(_UNLABELLED_DEMO_SQL, *cursor, LABEL_CANDIDATE_CHUNK)
+        for row in rows:
+            is_fraud = row["txn_id"] in fraud_ids
+            picked.append((row["txn_id"], is_fraud))
+            first = first or row["txn_time"]
+            last = row["txn_time"]
+            frauds += is_fraud
+            if frauds >= target:
+                break
+        if len(rows) < LABEL_CANDIDATE_CHUNK:
+            exhausted = frauds < target
+            break
+        cursor = (rows[-1]["txn_time"], rows[-1]["txn_id"])
+
+    if picked:
+        async with state.db.write_tx() as conn:
+            await store_labels(conn, picked, actor=user.username, source="web-simulator")
+    return {
+        "labelled": len(picked),
+        "frauds": frauds,
+        "legit": len(picked) - frauds,
+        "from": first.isoformat() if first else None,
+        "to": last.isoformat() if last else None,
+        "exhausted": exhausted,
+    }
 
 
 @router.post("/reset")
@@ -234,6 +389,12 @@ async def reset_demo_data(
                 """DELETE FROM unscored_queue uq
                    USING transactions t
                    WHERE uq.txn_id = t.txn_id
+                     AND t.trace_id = t.txn_id"""
+            )
+            await conn.execute(
+                """DELETE FROM ground_truth_labels g
+                   USING transactions t
+                   WHERE g.txn_id = t.txn_id
                      AND t.trace_id = t.txn_id"""
             )
             await conn.execute(
@@ -409,6 +570,7 @@ async def _read_simulator_state() -> dict[str, int | float | bool | str | list[d
         "open_cases_per_second": open_cases_per_second,
         "open_case_rate_history": open_case_rate_history,
         "error": stored.get("error", ""),
+        "history_loading": not history_ready.is_set(),
         "version": int(stored.get("version", "0")),
     }
 
@@ -418,7 +580,12 @@ async def run_simulator(stop: asyncio.Event) -> None:
         if state.redis is None:
             await _wait(stop, 0.5)
             continue
-        if not (await _read_simulator_state())["running"]:
+        current = await _read_simulator_state()
+        if not current["running"]:
+            await _wait(stop, 0.5)
+            continue
+        if current["offset"] == 0 and not history_ready.is_set():
+            # The first replayed transactions need their card history in place.
             await _wait(stop, 0.5)
             continue
 

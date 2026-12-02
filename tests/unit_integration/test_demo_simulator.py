@@ -187,6 +187,7 @@ async def test_simulator_controls_share_state_and_preserve_progress():
         "open_cases_per_second": 0.0,
         "open_case_rate_history": [],
         "error": "",
+        "history_loading": not demo.history_ready.is_set(),
         "version": 0,
     }
     assert revisited == initial
@@ -274,8 +275,11 @@ async def test_reset_demo_data_clears_only_simulator_records_and_restarts():
     assert result["open_cases_per_second"] == 0
     assert result["open_case_rate_history"] == []
     assert fake_redis.deleted == ["idem:txn:demo-transaction"]
-    assert len(database.connection.executed) == 6
+    assert len(database.connection.executed) == 7
     assert all("audit_log" not in query for query in database.connection.executed)
+    # Delayed labels of simulator transactions are removed with them.
+    assert any("DELETE FROM ground_truth_labels" in query and "t.trace_id = t.txn_id" in query
+               for query in database.connection.executed)
 
 
 def test_queued_demo_transaction_ids_rejects_non_demo_jobs():
@@ -354,3 +358,99 @@ async def test_simulator_reports_open_cases_created_per_second_and_caches_sample
     assert "date_bin('5 seconds', now(), 'epoch'::timestamptz) - interval '5 seconds'" in history_query
     assert "created_at < date_bin('5 seconds', now(), 'epoch'::timestamptz)" in history_query
     assert history_args == (demo.SIMULATOR_CHART_WINDOW_SECONDS,)
+
+
+# ----------------------------------------------------- card history before the replay
+class FakeHistoryDatabase:
+    def __init__(self, loaded):
+        self.loaded = loaded
+        self.checked = []
+
+    async def rfetchval(self, sql, *args):
+        self.checked.append(args)
+        return self.loaded
+
+
+def _history_files(tmp_path):
+    test = tmp_path / "fraudTest.csv"
+    test.write_text("trans_num,trans_date_trans_time,cc_num,amt,is_fraud\n"
+                    "t1,2020-06-21 12:14:25,111,10,0\n", encoding="utf-8")
+    train = tmp_path / "fraudTrain.csv"
+    train.write_text("trans_num,trans_date_trans_time,cc_num,amt,is_fraud\n"
+                     "old,2020-05-01 10:00:00,111,5,0\n"
+                     "w1,2020-06-20 09:00:00,111,7,1\n"
+                     "w2,2020-06-15 08:00:00,222,9,0\n", encoding="utf-8")
+    return test, train
+
+
+@pytest.mark.asyncio
+async def test_web_replay_loads_card_history_before_its_first_transaction(tmp_path, monkeypatch):
+    test, train = _history_files(tmp_path)
+    monkeypatch.setattr(demo, "DATASET_PATH", test)
+    monkeypatch.setattr(demo, "TRAIN_PATH", train)
+    monkeypatch.setattr(demo, "history_ready", asyncio.Event())
+    written = []
+
+    async def write_history(db, rows):
+        written.extend(item.row["trans_num"] for item in rows)
+        return len(rows)
+
+    monkeypatch.setattr(demo, "write_history", write_history)
+    database = FakeHistoryDatabase(loaded=False)
+    previous, state.db = state.db, database
+    try:
+        assert await demo.ensure_demo_history() == 2
+    finally:
+        state.db = previous
+    # 7 days before 2020-06-21 12:14:25; card 111 already has a row in that window.
+    assert written == ["w2", "w1"]
+    trace_id, window_start, start = database.checked[0]
+    assert trace_id == "history-preload" and start.isoformat() == "2020-06-21T12:14:25+00:00"
+    assert (start - window_start).days == 7
+    assert demo.history_ready.is_set()
+
+
+@pytest.mark.asyncio
+async def test_history_is_loaded_once_and_failures_still_release_the_replay(tmp_path, monkeypatch):
+    test, train = _history_files(tmp_path)
+    monkeypatch.setattr(demo, "DATASET_PATH", test)
+    monkeypatch.setattr(demo, "TRAIN_PATH", train)
+    monkeypatch.setattr(demo, "history_ready", asyncio.Event())
+    previous, state.db = state.db, FakeHistoryDatabase(loaded=True)
+    try:
+        assert await demo.ensure_demo_history() == 0          # already in the database
+        monkeypatch.setattr(demo, "history_ready", asyncio.Event())
+        monkeypatch.setattr(demo, "TRAIN_PATH", tmp_path / "missing.csv")
+        assert await demo.ensure_demo_history() == 0          # no fraudTrain: skip, don't block
+    finally:
+        state.db = previous
+    assert demo.history_ready.is_set()
+
+
+@pytest.mark.asyncio
+async def test_replay_from_the_start_waits_for_the_card_history(monkeypatch):
+    fake_redis = FakeRedis()
+    fake_redis.hashes[demo.SIMULATOR_STATE_KEY] = {
+        "running": "1", "offset": "0", "tps": "5", "open_cases_per_second": "0", "error": "",
+    }
+    monkeypatch.setattr(demo, "history_ready", asyncio.Event())
+    calls = []
+
+    async def enqueue(batch_size, offset):
+        calls.append(offset)
+        stop.set()
+        return {"queued": batch_size, "skipped": 0, "next_offset": offset + batch_size, "has_more": True}
+
+    monkeypatch.setattr(demo, "_enqueue_test_batch", enqueue)
+    previous_redis, state.redis = state.redis, fake_redis
+    stop = asyncio.Event()
+    try:
+        runner = asyncio.create_task(demo.run_simulator(stop))
+        await asyncio.sleep(0.2)
+        assert calls == []                                   # still loading history
+        assert (await demo._read_simulator_state())["history_loading"] is True
+        demo.history_ready.set()
+        await asyncio.wait_for(runner, timeout=3)
+    finally:
+        state.redis = previous_redis
+    assert calls == [0]
