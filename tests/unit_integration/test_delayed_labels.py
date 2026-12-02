@@ -221,6 +221,15 @@ async def test_replay_sends_labels_only_after_the_transactions_and_never_in_them
 ANALYST = User("analyst1", Role.ANALYST)
 
 
+@pytest.fixture
+def demo_dataset(tmp_path, monkeypatch):
+    """The endpoint refuses to run without fraudTest.csv, which CI does not have."""
+    path = tmp_path / "fraudTest.csv"
+    path.write_text("trans_num,is_fraud\n", encoding="utf-8")
+    monkeypatch.setattr(demo, "DATASET_PATH", path)
+    return path
+
+
 def _demo_candidates(n, fraud_every):
     rows = [{"txn_id": f"d{i:05d}", "txn_time": T0 + timedelta(minutes=i)} for i in range(n)]
     frauds = frozenset(row["txn_id"] for i, row in enumerate(rows) if i % fraud_every == fraud_every - 1)
@@ -250,7 +259,7 @@ async def _release(db, body=None):
 
 
 @pytest.mark.asyncio
-async def test_button_labels_oldest_transactions_until_the_hundredth_fraud(monkeypatch):
+async def test_button_labels_oldest_transactions_until_the_hundredth_fraud(monkeypatch, demo_dataset):
     rows, frauds = _demo_candidates(2500, fraud_every=20)          # 125 frauds waiting
     db, conn, calls = _fake_candidate_db(rows)
     monkeypatch.setattr(demo, "_fraud_transaction_ids", lambda: frauds)
@@ -267,7 +276,7 @@ async def test_button_labels_oldest_transactions_until_the_hundredth_fraud(monke
 
 
 @pytest.mark.asyncio
-async def test_button_labels_everything_left_when_fewer_frauds_are_waiting(monkeypatch):
+async def test_button_labels_everything_left_when_fewer_frauds_are_waiting(monkeypatch, demo_dataset):
     rows, frauds = _demo_candidates(300, fraud_every=50)            # only 6 frauds left
     db, _, _ = _fake_candidate_db(rows)
     monkeypatch.setattr(demo, "_fraud_transaction_ids", lambda: frauds)
@@ -276,7 +285,7 @@ async def test_button_labels_everything_left_when_fewer_frauds_are_waiting(monke
 
 
 @pytest.mark.asyncio
-async def test_button_with_nothing_waiting_writes_nothing(monkeypatch):
+async def test_button_with_nothing_waiting_writes_nothing(monkeypatch, demo_dataset):
     db, conn, _ = _fake_candidate_db([])
     monkeypatch.setattr(demo, "_fraud_transaction_ids", lambda: frozenset())
     result = await _release(db)
