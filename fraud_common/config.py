@@ -71,6 +71,9 @@ class Settings:
 
     # Drift monitoring (FR-10)
     drift_monitor_interval_s: float = _f("DRIFT_MONITOR_INTERVAL_S", 60.0)
+    # Delayed ground-truth labels: alert when Medium+High recall on labelled
+    # traffic falls below this (test recall at the chosen thresholds is ~98%).
+    online_recall_target: float = _f("ONLINE_RECALL_TARGET", 0.9)
 
     # Hàng đợi LLM (Cold Path)
     llm_concurrency: int = _i("LLM_CONCURRENCY", 2)

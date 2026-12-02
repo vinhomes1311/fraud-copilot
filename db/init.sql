@@ -2,6 +2,7 @@
 --   scoring-worker : transactions, scoring_results, cases (tạo mới), unscored_queue
 --   analyst-api    : case_actions, cases (đổi trạng thái), case_briefs (tạo PENDING), threshold_configs
 --   llm-worker     : case_briefs (cập nhật kết quả)
+--   analyst-api    : ground_truth_labels (nhãn thật về trễ, chỉ monitoring đọc)
 --   audit_log      : append-only, mọi service được INSERT
 
 CREATE TABLE users (
@@ -119,3 +120,12 @@ CREATE TABLE audit_log (
   trace_id  TEXT
 );
 CREATE INDEX idx_audit_entity ON audit_log (entity, entity_id);
+
+-- Nhãn thật (is_fraud) mô phỏng về trễ, chỉ dùng để đánh giá online. Scoring và
+-- LLM KHÔNG đọc bảng này. Không có FK: nhãn có thể đến trước khi giao dịch được ghi.
+CREATE TABLE ground_truth_labels (
+  txn_id       TEXT PRIMARY KEY,
+  is_fraud     BOOLEAN NOT NULL,
+  label_source TEXT,
+  observed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

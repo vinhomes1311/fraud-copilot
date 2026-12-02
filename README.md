@@ -534,6 +534,44 @@ python -m simulator.history --history-csv data/fraudTrain.csv --history-csv data
 Việc nạp chạy trên máy host và ghi thẳng vào Postgres (mặc định qua
 `localhost:6432`), nên `PII_SALT` phải giống của scoring-worker để mã thẻ khớp nhau.
 
+Simulator trên web (nút **Run Simulator**) tự làm việc này: khi Analyst API khởi
+động, nếu DB chưa có lịch sử trước dòng đầu của `fraudTest.csv` (21/6/2020) thì nạp
+7 ngày cuối của `fraudTrain.csv` (khoảng 20.000 dòng, mất khoảng 30–40 giây). Replay
+từ đầu chờ nạp xong mới gửi lô đầu tiên; ô tốc độ hiện "Loading 7 days of card
+history…". Nút Reset không xoá các dòng lịch sử này.
+
+### Nhãn thật về trễ
+
+Nhãn `is_fraud` không bao giờ đi cùng giao dịch. Để đo chất lượng phát hiện lúc
+chạy, simulator gửi nhãn **sau** một độ trễ tới `POST /api/v1/labels` (API key
+simulator hoặc admin). Nhãn được lưu ở bảng riêng `ground_truth_labels`; scoring,
+LLM và màn hình case không đọc bảng này (có test kiểm tra).
+
+```bash
+# Nhãn của mỗi giao dịch về sau 30 giây
+python -m simulator.replay --csv data/fraudTest.csv --limit 2000 --label-delay-s 30
+# Hoặc gửi cả file nhãn sau khi replay xong (nhãn về rất trễ)
+python -m simulator.labels --labels data/labels.csv
+```
+
+Trên web, panel "Online Detection · Delayed Labels" của Dashboard có nút **Send
+labels · 100 oldest frauds** (`POST /api/v1/demo/labels`). Mỗi lần bấm, hệ thống
+lấy nhãn thật trong `fraudTest.csv` cho các giao dịch của simulator trên web đã
+được chấm điểm mà chưa có nhãn, **cũ nhất trước** theo thời gian giao dịch, cho tới
+khi đủ 100 gian lận. Giao dịch hợp lệ trong cùng khoảng đó cũng nhận nhãn, nếu
+không thì không đếm được báo nhầm. Với tỉ lệ gian lận khoảng 0.4%, 100 gian lận
+ứng với khoảng 25.000 giao dịch; nếu chưa đủ thì gán nhãn hết phần đang chờ.
+Nút Reset xoá luôn nhãn của giao dịch simulator.
+
+`GET /api/v1/monitoring/performance?window=50000` lấy tối đa 50.000 giao dịch đã
+có nhãn được chấm gần nhất (nhãn thường về giao dịch cũ trước, nên không xét giao
+dịch mới nhất) và trả về recall/precision của nhóm Medium+High, số gian lận bị
+xếp Low, tỉ lệ đã có nhãn và độ trễ nhãn (p50/p95). Giao dịch chưa có nhãn được
+đếm là `pending`, không bị đoán. Recall chỉ được đánh giá khi cửa sổ có ít nhất 20 gian
+lận đã có nhãn; dưới `ONLINE_RECALL_TARGET` (mặc định 0.9) thì trạng thái là
+`below_target` và cảnh báo Prometheus `FraudOnlineRecallLow` bật. Dashboard có
+panel "Online Detection · Delayed Labels".
+
 ### Tiêm lỗi dịch vụ ML
 
 `--fault-rate` làm hỏng **dữ liệu đầu vào**; `--ml-fault-rate`/`--ml-latency-ms`

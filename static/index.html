@@ -125,6 +125,10 @@
                 <div class="dashboard-panel-heading"><div><h4>Data &amp; Score Drift</h4><p>Population Stability Index of the latest scored transactions against the model's validation baseline · refreshes every minute.</p></div><span id="dashboard-drift-status" class="drift-status drift-insufficient_data">—</span></div>
                 <div id="dashboard-drift" class="drift-body" aria-live="polite"><p class="dashboard-empty">Loading drift data...</p></div>
               </article>
+              <article class="dashboard-panel dashboard-drift-panel dashboard-performance-panel">
+                <div class="dashboard-panel-heading"><div><h4>Online Detection · Delayed Labels</h4><p>Medium + High routing checked against ground-truth labels that arrive after scoring · refreshes every minute.</p></div><div class="performance-actions"><button id="release-labels" class="secondary-button" title="Release the true labels of the oldest scored transactions that still have none, in time order, until 100 frauds are covered">Send labels · 100 oldest frauds</button><span id="dashboard-performance-status" class="drift-status drift-insufficient_data">—</span></div></div>
+                <div id="dashboard-performance" class="drift-body" aria-live="polite"><p class="dashboard-empty">Loading label data...</p></div>
+              </article>
               <article class="dashboard-panel dashboard-cases-panel">
                 <div class="dashboard-panel-heading"><div><h4>Flagged Transactions</h4><p>Cases awaiting review, ordered by fraud probability.</p></div><button id="dashboard-view-all" class="text-button">View queue →</button></div>
                 <div id="dashboard-recent-cases" class="dashboard-recent-cases" aria-live="polite"></div>

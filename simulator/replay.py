@@ -8,6 +8,8 @@
   - Không có --csv thì tự sinh dữ liệu tổng hợp, chạy được ngay.
   - --history-csv nạp sẵn lịch sử thẻ (7 ngày trước giao dịch đầu tiên) thẳng vào
     DB, để feature lúc chạy giống lúc train (xem simulator/history.py).
+  - --label-delay-s gửi nhãn thật về POST /api/v1/labels sau N giây, mô phỏng
+    nhãn về trễ để monitoring tính recall lúc chạy (xem simulator/labels.py).
 
 Ví dụ:
   python -m simulator.replay --csv data/fraudTest.csv --limit 2000 \\
@@ -32,6 +34,7 @@ import httpx
 
 from fraud_common.data_version import file_data_version, normalize_data_version
 from simulator.history import DEFAULT_DAYS, TIME_FIELD, parse_time, preload_history
+from simulator.labels import LabelFeeder
 
 NUM_FIELDS = {"amt": float, "lat": float, "long": float, "merch_lat": float, "merch_long": float,
               "city_pop": int, "unix_time": int}
@@ -95,6 +98,7 @@ OPTIONAL_DEFAULTS = {
     "history_csv": None,
     "history_days": DEFAULT_DAYS,
     "db_url": None,
+    "label_delay_s": None,
 }
 
 
@@ -162,6 +166,11 @@ async def run(args: argparse.Namespace) -> None:
         if ml_faults:
             fault = await set_ml_faults(client, args.ml_fault_rate, args.ml_latency_ms)
             print(f"Tiêm lỗi dịch vụ ML: {fault}")
+        feeder = feeder_task = None
+        labels_done = asyncio.Event()
+        if args.label_delay_s is not None:
+            feeder = LabelFeeder(client, args.label_delay_s)
+            feeder_task = asyncio.create_task(feeder.run(labels_done))
 
         async def send(payload: dict) -> None:
             async with sem:
@@ -178,6 +187,8 @@ async def run(args: argparse.Namespace) -> None:
             row = dict(row)
             label = row.pop("is_fraud", None)              # CHỐNG LỘ NHÃN: tách trước khi gửi
             writer.writerow([row.get("trans_num"), label])
+            if feeder is not None:
+                feeder.add(row.get("trans_num"), label)   # chỉ gửi đi sau label_delay_s
             payload = inject_fault(row) if random.random() < args.fault_rate else row
             task = asyncio.create_task(send(payload))
             pending.add(task)
@@ -187,6 +198,10 @@ async def run(args: argparse.Namespace) -> None:
             if delay > 0:
                 await asyncio.sleep(delay)
         await asyncio.gather(*pending)
+        if feeder_task is not None:
+            labels_done.set()
+            await feeder_task
+            print(f"Nhãn về trễ {args.label_delay_s:g}s: đã gửi {feeder.sent}, lỗi {feeder.failed}")
         if ml_faults and not args.keep_ml_faults:
             # Jobs already queued still see the fault until the worker drains them.
             await asyncio.sleep(args.ml_fault_drain_s)
@@ -221,6 +236,8 @@ def main() -> None:
                     help="số ngày lịch sử nạp trước giao dịch đầu tiên")
     ap.add_argument("--db-url", default=None,
                     help="DB để nạp lịch sử; mặc định DB_WRITE_URL. Cần cùng PII_SALT với worker")
+    ap.add_argument("--label-delay-s", type=float, default=None,
+                    help="gửi nhãn thật về /api/v1/labels sau N giây (mặc định: không gửi)")
     asyncio.run(run(ap.parse_args()))
 
 
