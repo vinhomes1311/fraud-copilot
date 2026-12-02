@@ -13,9 +13,20 @@ jobs:
   quality:
     name: Code quality
     runs-on: ubuntu-latest
+    outputs:
+      is_act: ${{ steps.runner.outputs.is_act }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Detect local act runner
+        id: runner
+        shell: bash
+        run: echo "is_act=${ACT:-false}" >> "$GITHUB_OUTPUT"
+
+      - name: Explain Docker jobs are skipped locally
+        if: ${{ steps.runner.outputs.is_act == 'true' }}
+        run: echo "Skipping Docker build and E2E jobs because this local act runner has no Docker daemon."
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -121,7 +132,12 @@ jobs:
           print("ML quality gate passed")
           PY
 
+      - name: Explain local artifact upload skip
+        if: ${{ needs.quality.outputs.is_act == 'true' }}
+        run: echo "Skipping artifact upload in the local act runner; the report was validated at reports/ml-model-baseline.json."
+
       - name: Upload ML evaluation report
+        if: ${{ needs.quality.outputs.is_act != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: ml-model-evaluation
@@ -130,6 +146,7 @@ jobs:
   docker-build:
     name: Docker build
     runs-on: ubuntu-latest
+    if: ${{ needs.quality.outputs.is_act != 'true' }}
     needs: [quality, ml-evaluation]
     steps:
       - name: Checkout
@@ -144,7 +161,8 @@ jobs:
   e2e-smoke:
     name: End-to-end smoke test
     runs-on: ubuntu-latest
-    needs: [tests, docker-build, ml-evaluation]
+    needs: [quality, tests, docker-build, ml-evaluation]
+    if: ${{ needs.quality.outputs.is_act != 'true' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

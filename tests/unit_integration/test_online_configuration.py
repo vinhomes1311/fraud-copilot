@@ -91,7 +91,9 @@ async def test_worker_invalid_api_configuration_fails_before_database_connect():
          patch('llm_worker.main.Database') as database, \
          patch('llm_worker.main.start_http_server') as metrics:
         database.return_value.connect = AsyncMock()
+        database.return_value.close = AsyncMock()
         with pytest.raises(ValueError, match='LLM_API_KEY'):
             await main()
         database.return_value.connect.assert_not_awaited()
+        database.return_value.close.assert_awaited_once()
         metrics.assert_not_called()
