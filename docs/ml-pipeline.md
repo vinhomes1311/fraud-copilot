@@ -314,7 +314,7 @@ Copy-Item data\models\fraud_xgboost.* data\processed\
 3. Nếu `recommended_triage` đổi, cập nhật các chỗ ở [phần 6](#6-muốn-sửa-thì-sửa-ở-đâu).
 4. Cập nhật `model_version` và metric trong `reports/ml-model-baseline.json`.
 5. Chạy `python -m pytest -q tests`.
-6. Khởi động lại worker: `docker compose restart scoring-worker model-service`.
+6. Khởi động lại worker: `docker compose restart scoring-worker`.
 7. Commit cả `.joblib` lẫn `.json`.
 
 Bỏ bước 6 thì worker vẫn dùng model cũ trong bộ nhớ, còn API giám sát đã đọc

@@ -2,13 +2,11 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "FraudLens: Start dev",
+      "label": "Fraud Copilot: Start",
       "type": "process",
       "command": "docker",
       "args": [
         "compose",
-        "-f", "docker-compose.yml",
-        "-f", "docker-compose.dev.yml",
         "up", "--build", "-d"
       ],
       "options": {
@@ -17,13 +15,11 @@
       "problemMatcher": []
     },
     {
-      "label": "FraudLens: Stop dev",
+      "label": "Fraud Copilot: Stop",
       "type": "process",
       "command": "docker",
       "args": [
         "compose",
-        "-f", "docker-compose.yml",
-        "-f", "docker-compose.dev.yml",
         "down"
       ],
       "options": {

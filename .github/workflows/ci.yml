@@ -156,7 +156,7 @@ jobs:
         run: docker compose config --quiet
 
       - name: Build application images
-        run: docker compose build analyst-api scoring-worker llm-worker model-service
+        run: docker compose build analyst-api scoring-worker llm-worker
 
   e2e-smoke:
     name: End-to-end smoke test

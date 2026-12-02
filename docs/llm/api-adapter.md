@@ -8,38 +8,22 @@ vụ hoặc đổi model bằng cấu hình. Bộ chấm điểm giao dịch là
 ## Chạy bằng Docker
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 # Điền LLM_API_KEY trong .env bằng editor trên máy của bạn.
-docker compose -f docker-compose.yml -f docker-compose.api.yml up --build -d
+docker compose up --build -d
 docker compose logs -f llm-worker
 ```
 
-Không ghi đè `.env` nếu file đã tồn tại. Cấu hình tối thiểu trong file đó:
+Mẫu dùng Haiku. Worker kiểm tra API key khi khởi động. Xem
+[quy trình kiểm tra bàn giao](localhost-haiku.md) để tạo một brief qua toàn bộ stack.
 
-```dotenv
-LLM_PROVIDER=api
-LLM_API_BASE_URL=https://api.openai.com/v1
-LLM_API_MODEL=gpt-5.4-mini
-LLM_API_KEY=<API key của bạn>
-LLM_API_TOKEN_PARAMETER=max_completion_tokens
-LLM_API_STORE=false
-LLM_RETRIEVER=playbook
-LLM_JOB_TIMEOUT_S=120
-LLM_VISIBILITY_TIMEOUT_S=300
-```
-
-File override `docker-compose.api.yml` bắt buộc có key ngay khi Compose đọc cấu
-hình. Với `.env` đã điền đầy đủ, `docker compose up --build -d` cũng chuyển worker
-sang API. Không có cấu hình `LLM_PROVIDER`, demo vẫn dùng `stub` để chạy offline.
-
-## Chạy Python / VS Code
+## Kiểm tra adapter độc lập
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m llm_worker.smoke_test
 # Một request dữ liệu giả, có thể phát sinh phí API:
 .\.venv\Scripts\python.exe -m llm_worker.smoke_test --live
-.\.venv\Scripts\python.exe -m llm_worker.main
 ```
 
 Python tự đọc `.env` ở thư mục dự án trước khi khởi tạo settings. Biến môi trường
@@ -48,14 +32,12 @@ hình. Lệnh smoke mặc định chỉ kiểm tra cấu hình; `--live` mới g
 không cần PostgreSQL, Redis hay Ollama và không đọc case thật. Kết quả gồm model,
 token, thời gian phản hồi và brief có citation.
 
-Queue worker cần DB/Redis và schema theo [hướng dẫn tích hợp local](local-integration.md).
-Worker kiểm tra cấu hình LLM trước khi kết nối DB.
 
 ## Chọn model và tối ưu
 
 Khi không đặt URL/model trong môi trường, client mặc định dùng OpenAI
-`gpt-5.4-mini`. File `.env.example` có sẵn ví dụ Gemini; hướng dẫn giữ cả hai
-provider và so sánh nằm trong [benchmark guide](../benchmarks/README.md#giữ-cả-ollama-và-gemini-trong-env).
+`gpt-5.4-mini`. File `.env.example` chọn Haiku cho bản bàn giao. Cấu hình so sánh
+provider nằm trong [benchmark guide](../benchmarks/README.md).
 
 `gpt-5.4-mini` là điểm bắt đầu cho tác vụ chọn evidence và checklist có
 cấu trúc. Model này hỗ trợ Chat Completions và Structured Outputs theo
