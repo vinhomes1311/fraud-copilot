@@ -1,4 +1,4 @@
-"""Cần Redis đang chạy ở localhost:6379 (docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d redis).
+"""Cần Redis đang chạy ở URL FRAUD_TEST_REDIS_URL hoặc localhost:6379.
 Tự bỏ qua nếu không kết nối được."""
 import asyncio
 import os

@@ -48,7 +48,7 @@ x-python-service: &python-service
       condition: service_started
 
 services:
-  # ---- Ingress: cổng duy nhất mở ra ngoài máy ----
+  # ---- Ingress: dashboard and API published on the host ----
   nginx:
     image: nginx:1.27-alpine
     ports:
@@ -88,6 +88,7 @@ services:
 
   model-service:
     <<: *python-service
+    profiles: ["model-api"]
     command: uvicorn model_service.main:app --host 0.0.0.0 --port 8010
     environment:
       <<: *app-env

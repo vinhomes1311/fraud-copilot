@@ -50,14 +50,8 @@ Host worker (PowerShell):
 
 Set DB_WRITE_URL, DB_READ_URL and REDIS_URL as in the team's dev setup.
 
-Docker:
-
-    docker compose -f docker-compose.yml -f docker-compose.ollama.yml up --build -d
-
-The container must be able to reach Ollama on the configured endpoint. This change
-does not configure the host firewall or Ollama binding. Without LLM_PROVIDER,
-Compose uses the stub; copying the current .env example enables online API mode.
-The Ollama override explicitly selects local generation.
+For local model comparisons, use the [benchmark guide](../benchmarks/README.md).
+The [submission stack](localhost-haiku.md) uses the hosted provider.
 
 ## Validation and limits
 
@@ -75,8 +69,8 @@ Set `OLLAMA_EMBED_CACHE_TTL_S=0` to disable caching. If model weights are replac
 under the same tag, restart the worker immediately or wait for TTL expiry.
 The cache is in memory, not a persisted vector index. Profile before increasing concurrency.
 
-See [docs/llm/demo.md](demo.md) for the local demo configuration, current ML feature
-compatibility and the real-model validation procedure.
+See [the local model experiments](demo.md) for ML feature compatibility and the
+real-model validation procedure.
 
 Each enqueue stores its job ID as the active brief generation. RUNNING, READY and
 failure writes are conditional on that generation; a superseded job cannot replace

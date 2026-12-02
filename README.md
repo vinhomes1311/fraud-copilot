@@ -7,7 +7,7 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 > **Trạng thái hiện tại:** hạ tầng giao tiếp, hợp đồng dữ liệu, retry/timeout,
 > circuit breaker, RBAC, audit log, metrics và dashboard đã có implementation. LLM hỗ trợ
 > API online, Ollama và stub; phần chấm điểm ML vẫn là implementation demo.
-> Xem [hướng dẫn API online](docs/llm/api-adapter.md) để chọn model mà không cần train lại LLM.
+> Để chấm và trải nghiệm dự án, bắt đầu với [chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker).
 
 ## Mục lục
 
@@ -16,7 +16,6 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 - [Thiết lập cho thành viên mới và train lại model](#thiết-lập-cho-thành-viên-mới-và-train-lại-model)
 - [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Dùng LLM online qua API](#dùng-llm-online-qua-api)
-- [Chạy và debug trong VS Code](#chạy-và-debug-trong-vs-code)
 - [Dashboard](#dashboard)
 - [API](#api)
 - [Simulator](#simulator)
@@ -64,10 +63,9 @@ Các queue dùng at-least-once delivery. Mỗi queue có vùng `ready`, `process
 
 ## Thiết lập cho thành viên mới và train lại model
 
-Mỗi thành viên clone repository cần tự tải dataset từ Kaggle về máy và train
-model local. Dataset, processed data và artifact mới sinh ra được bỏ qua bởi
-`.gitignore`. Model baseline đã được theo dõi trong Git vẫn được giữ để serving
-và kiểm thử scoring thật trên CI; tránh commit đè bằng model của từng máy.
+Phần này dành cho huấn luyện lại. Stack bàn giao dùng model baseline có sẵn
+trong Git. Dataset, processed data và artifact mới sinh ra được bỏ qua bởi
+`.gitignore`. Tránh commit đè model baseline bằng model của từng máy.
 
 ### 1. Clone repository và cài dependency
 
@@ -257,15 +255,30 @@ worker không thể chấm điểm các giao dịch mới.
 
 ## Chạy nhanh bằng Docker
 
-Từ thư mục gốc repository:
+Từ thư mục gốc repository, sao chép `.env.example` nếu chưa có `.env`, rồi
+điền Anthropic API key vào `LLM_API_KEY`. Cấu hình mẫu chạy Claude Haiku với
+playbook có sẵn. Để chạy web replay, đặt `fraudTest.csv` vào `data/`. Thêm
+`fraudTrain.csv` để nạp lịch sử giao dịch trước khi replay.
 
-```bash
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Điền LLM_API_KEY trong .env trước khi khởi động.
 docker compose up --build -d
 docker compose ps
-curl http://localhost:8080/healthz
+Invoke-RestMethod http://localhost:8080/healthz
 ```
 
-Dashboard mở tại <http://localhost:8080/>.
+Mở dashboard tại <http://localhost:8080/> trên máy chạy Docker. Các thành viên
+trong cùng mạng có thể dùng `http://<IP-máy-host>:8080` nếu firewall cho phép.
+Nếu triển khai trên máy chủ public, chia sẻ URL của máy chủ.
+
+Để kiểm tra scoring và brief ngay,
+chạy ca tổng hợp sau. Lệnh in mã giao dịch để tìm trong Review Queue và có thể tính phí
+API. Ca kiểm tra dùng model có sẵn và chạy được khi chưa tải dữ liệu replay.
+
+```powershell
+docker compose exec -T analyst-api python -m simulator.submission_smoke
+```
 
 Bất kỳ tài khoản đã đăng nhập nào cũng có mục **Fault Injection** để mô phỏng
 dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
@@ -318,66 +331,16 @@ docker compose down -v
 
 | Thành phần | Cổng | Ghi chú |
 |---|---:|---|
-| Nginx / dashboard / API gateway | `8080` | Cổng public duy nhất của stack |
-| Analyst API trực tiếp | `8000` | Chỉ mở trong compose dev |
-| PostgreSQL | `5432` | Chỉ mở trong compose dev |
-| Redis | `6379` | Chỉ mở trong compose dev |
-| PgBouncer write/read | `6432` / `6433` | Chỉ mở trong compose dev |
-| Prometheus | `9090` | Chỉ mở trong compose dev |
+| Nginx / dashboard / API gateway | `8080` | Mở trên các giao diện mạng của máy host |
+| Analyst API, PostgreSQL, Redis, PgBouncer và Prometheus | Mạng Compose | Truy cập qua service name từ container |
 
 ## Dùng LLM online qua API
 
-Copy `.env.example` thành `.env` nếu chưa có, điền `LLM_API_KEY` trong editor trên
-máy của bạn và giữ `LLM_PROVIDER=api`. Cấu hình mẫu dùng `gpt-5.4-mini`; có thể đổi
-model hoặc endpoint mà không train lại LLM. `.env` không được commit vào Git.
-
-```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-# Điền API key vào .env trước khi chạy lệnh dưới.
-docker compose -f docker-compose.yml -f docker-compose.api.yml up --build -d
-```
-
-Dashboard tiếp tục dùng tại <http://localhost:8080/>. Với `.env` đã điền đầy đủ,
-`docker compose up --build -d` cũng chuyển LLM worker sang API. Không cấu hình
-`LLM_PROVIDER` thì demo dùng stub. `LLM_RETRIEVER=playbook` dùng toàn bộ playbook
-nhỏ hiện có, không cần Ollama/GPU hay embedding model.
-
-Khi chạy Python/VS Code, cài requirements rồi kiểm tra:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m llm_worker.smoke_test
-# Một request dữ liệu giả đến API thật, có thể phát sinh phí:
-.\.venv\Scripts\python.exe -m llm_worker.smoke_test --live
-```
-
-Python tự nạp `.env` ở thư mục dự án; biến môi trường trong shell được ưu tiên.
-Smoke mặc định chỉ kiểm tra cấu hình; `--live` mới gọi API. LLM chọn evidence và
-checklist ID; ứng dụng kiểm tra nguồn và dựng brief có citation trước khi lưu DB.
-Chi tiết model, reasoning effort, token budget và lỗi quota/credit xem
-[docs/llm/api-adapter.md](docs/llm/api-adapter.md). Local Ollama được mô tả ở
-[hướng dẫn Ollama local](docs/llm/local-integration.md).
-
-## Chạy và debug trong VS Code
-
-Compose dev chỉ chạy hạ tầng và mở các cổng nội bộ ra máy host:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-  up -d redis postgres pgbouncer-write pgbouncer-read
-```
-
-Sau đó chạy các process Python trong terminal hoặc VS Code:
-
-```bash
-python -m uvicorn analyst_api.main:app --host 0.0.0.0 --port 8000
-python -m scoring_worker.main
-python -m llm_worker.main
-```
-
-Nếu chạy ngoài Docker, các giá trị mặc định trong `fraud_common/config.py` sẽ
-trỏ tới Redis `localhost:6379` và PgBouncer `localhost:6432/6433`. Có thể đặt
-biến môi trường hoặc `.env` trước khi khởi động process nếu dùng endpoint khác.
+Brief của ca MEDIUM và HIGH dùng Haiku để chọn checklist. Ứng dụng kiểm tra
+nguồn và dựng brief có citation trước khi lưu DB. Sau khi đổi `.env`, chạy
+`docker compose up -d llm-worker` để nạp cấu hình mới. Giữ API key trong `.env`
+cục bộ. Xem [hướng dẫn Haiku](docs/llm/localhost-haiku.md) để kiểm tra cấu hình
+và [tài liệu adapter](docs/llm/api-adapter.md) để xử lý lỗi API.
 
 ## Dashboard
 
@@ -404,9 +367,7 @@ và queue latency).
 
 ## API
 
-API JSON có prefix `/api/v1`. Tài liệu OpenAPI tự sinh ở
-<http://localhost:8000/docs> khi dùng compose dev; qua Nginx có thể dùng
-<http://localhost:8080/docs>.
+API JSON có prefix `/api/v1`. Tài liệu OpenAPI ở <http://localhost:8080/docs>.
 
 ### Đăng nhập
 
@@ -655,7 +616,7 @@ PostgreSQL bằng secret manager hoặc environment injection.
 Để thử circuit breaker và fallback:
 
 ```bash
-LLM_STUB_FAIL_RATE=0.5 docker compose up -d --build
+LLM_PROVIDER=stub LLM_STUB_FAIL_RATE=0.5 docker compose up -d --build
 ```
 
 ## Observability
@@ -718,8 +679,8 @@ python -m pytest -q
 integration, mở Redis bằng:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d redis
-python -m pytest tests/unit_integration/test_queue_integration.py -q
+docker compose -f benchmarks/compose.validation.yml up -d --wait redis
+FRAUD_TEST_REDIS_URL=redis://127.0.0.1:16379/0 python -m pytest tests/unit_integration/test_queue_integration.py -q
 ```
 
 Các bài API dùng MockTransport, không dùng key thật và không tính phí LLM.
@@ -863,7 +824,7 @@ python -m simulator.replay --csv data/fraudTest.csv --tps 10 --limit 500
 Các giao dịch đi qua scoring worker bằng artifact đã train; case Medium/High
 sẽ tiếp tục được đưa sang LLM worker để tạo brief.
 
-Artifact được ghi vào `data/models/fraud_xgboost.joblib`, metadata lineage vào file `.json` cạnh artifact. Scoring worker và `model-service` đều nạp cùng artifact qua `MODEL_ARTIFACT_PATH`; nếu artifact thiếu hoặc hỏng, request sẽ lỗi rõ ràng và worker chuyển sang retry/manual fallback, không âm thầm dùng heuristic.
+Artifact được ghi vào `data/models/fraud_xgboost.joblib`, metadata lineage vào file `.json` cạnh artifact. Scoring worker nạp artifact qua `MODEL_ARTIFACT_PATH`. Nếu artifact thiếu hoặc hỏng, worker retry rồi chuyển sang manual fallback.
 
 File [dvc.yaml](dvc.yaml) cung cấp stage `train` để version hóa đồng bộ input data, config, processed splits và model outputs khi team dùng DVC remote:
 
@@ -880,7 +841,7 @@ curl -X POST http://localhost:8010/v1/predict \
   -d '{"features":{"amt":120.5,"transaction_hour":23,"trans_count_24h":2}}'
 ```
 
-`model-service:8010/metrics` và các metric `fraud_inference_*`, `fraud_stage_seconds` được Prometheus scrape. Có thể kích hoạt workflow theo cron/Task Scheduler bằng lệnh `python -m ml_pipeline`; trigger sự kiện có dữ liệu mới chỉ cần gọi cùng lệnh sau khi file input được cập nhật. Nên lưu `data/models/*.joblib` và file metadata trong DVC/object storage ở môi trường production thay vì commit binary vào Git.
+Prometheus thu thập `fraud_inference_*` và `fraud_stage_seconds` từ các scoring worker. Có thể chạy `python -m ml_pipeline` theo lịch hoặc sau khi cập nhật dữ liệu đầu vào.
 
 ## Tổ chức tài liệu và dữ liệu local
 

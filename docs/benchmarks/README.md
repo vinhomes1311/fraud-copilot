@@ -99,11 +99,8 @@ batch có tính khoảng chờ đó. Vì vậy dùng p50/p95 để so độ tr�
 khi so thông lượng. Interval không đảm bảo tránh hết TPM/RPD/429; benchmark vẫn
 dừng provider khi gặp 429. Dữ liệu mặc định là case giả.
 
-Khi chạy ứng dụng bằng Docker, chọn một override: `docker-compose.ollama.yml`
-cho local hoặc `docker-compose.api.yml` cho Gemini. Override ép `LLM_PROVIDER`
-tương ứng, nên không ghép cả hai override cho cùng worker. Với API, đặt
-`LLM_RETRIEVER=playbook` nếu muốn chạy không cần embedding local. Khởi động lại
-worker sau khi đổi cấu hình.
+Cấu hình trong phần này dành cho lệnh benchmark trên host. Stack bàn giao dùng
+[cấu hình Haiku](../llm/localhost-haiku.md) trong `.env.example`.
 
 Với 5 case mặc định, 3 lần lặp và 1 warm-up/provider, kế hoạch gồm **32 request**:
 15 lần đo + 1 warm-up cho mỗi provider, trong đó 16 request API khi chạy live.
@@ -312,13 +309,13 @@ Benchmark không retry: lỗi HTTP thực tế vẫn tính vào denominator và 
 Worker dùng retry/circuit breaker/fallback nên phải kiểm tra luồng riêng:
 
 ```powershell
-docker compose -f docker-compose.validation.yml up -d --wait
+docker compose -f benchmarks/compose.validation.yml up -d --wait
 $env:FRAUD_TEST_DB_URL = 'postgresql://validation:validation-local-only@127.0.0.1:15432/validation'
 $env:FRAUD_TEST_REDIS_URL = 'redis://127.0.0.1:16379/0'
 # Mặc định chỉ in kế hoạch. --live mới gọi model và tạo schema/queue tạm.
 .\.venv\Scripts\python.exe -m benchmarks.operational_validation
 .\.venv\Scripts\python.exe -m benchmarks.operational_validation --live --api-min-interval 15
-docker compose -f docker-compose.validation.yml down
+docker compose -f benchmarks/compose.validation.yml down
 ```
 
 Hai service validation là instance riêng, dùng tmpfs cho PostgreSQL và Redis
