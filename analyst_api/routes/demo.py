@@ -121,13 +121,15 @@ async def _enqueue_test_batch(batch_size: int, offset: int) -> dict[str, int | b
         raise HTTPException(503, "Hệ thống chưa sẵn sàng")
 
     if offset > 0:
-        existing = await state.db.rfetchrow("SELECT count(*) AS total FROM transactions")
-        if existing is not None and existing["total"] == 0:
+        # An emptied database restarts the replay. EXISTS stops at the first
+        # row, where count(*) scanned the whole table on every batch.
+        has_rows = await state.db.rfetchval("SELECT EXISTS (SELECT 1 FROM transactions)")
+        if has_rows is False:
             offset = 0
 
     rows = await _read_batch_with_retry(offset, batch_size)
     data_version = await asyncio.to_thread(file_data_version, DATASET_PATH)
-    queued = 0
+    candidates: list[tuple[str, dict[str, object]]] = []
     skipped = 0
     for row in rows:
         txn_id = str(row.get("trans_num") or "")
@@ -135,26 +137,38 @@ async def _enqueue_test_batch(batch_size: int, offset: int) -> dict[str, int | b
             skipped += 1
             continue
         row.pop("is_fraud", None)
-        if not await state.redis.set(f"idem:txn:{txn_id}", "1", nx=True, ex=3600):
-            skipped += 1
-            continue
-        envelope = JobEnvelope(
+        candidates.append((txn_id, row))
+
+    # The whole batch in two Redis round trips: reserve every idempotency key
+    # in one pipeline, then publish every new job with one ZADD.
+    acquired: list[object] = []
+    if candidates:
+        async with state.redis.pipeline(transaction=False) as pipe:
+            for txn_id, _ in candidates:
+                pipe.set(f"idem:txn:{txn_id}", "1", nx=True, ex=3600)
+            acquired = await pipe.execute()
+    fresh = [item for item, ok in zip(candidates, acquired) if ok]
+    skipped += len(candidates) - len(fresh)
+    envelopes = [
+        JobEnvelope(
             job_type=JOB_SCORE_TRANSACTION,
             priority=1,
             trace_id=txn_id,
             payload=ScoreTransactionPayload(txn_id=txn_id, raw=row,
                                             data_version=data_version).model_dump(mode="json"),
         )
-        try:
-            await state.ml_queue.publish(envelope)
-        except Exception:
-            await state.redis.delete(f"idem:txn:{txn_id}")
-            raise HTTPException(503, "Không đẩy được batch vào hàng đợi")
-        queued += 1
+        for txn_id, row in fresh
+    ]
+    try:
+        await state.ml_queue.publish_many(envelopes)
+    except Exception:
+        if fresh:
+            await state.redis.delete(*(f"idem:txn:{txn_id}" for txn_id, _ in fresh))
+        raise HTTPException(503, "Không đẩy được batch vào hàng đợi")
 
     next_offset = offset + len(rows)
     return {
-        "queued": queued,
+        "queued": len(envelopes),
         "skipped": skipped,
         "next_offset": next_offset,
         "has_more": len(rows) == batch_size,
@@ -657,21 +671,75 @@ async def _wait(stop: asyncio.Event, seconds: float) -> None:
         pass
 
 
+def _parse_row(raw: dict[str, str]) -> dict[str, object]:
+    row: dict[str, object] = {key: value for key, value in raw.items() if key and value != ""}
+    for key, cast in NUMERIC_FIELDS.items():
+        if key in row:
+            row[key] = cast(row[key])  # type: ignore[arg-type]
+    return row
+
+
+class _DatasetCursor:
+    """Keeps the replay file open between batches and remembers the next row.
+
+    The replay asks for consecutive batches (offset, offset + n, ...). Opening
+    the file and skipping ``offset`` rows for every batch made one batch at row
+    200,000 take ~2.6 s, so the real rate fell far below the chosen TPS. Now a
+    batch reads only its own rows; the file is reopened only when the replay
+    goes back (Reset), when the file changes, or after a read error.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.key: tuple[str, int, int] | None = None
+        self.handle = None
+        self.reader: csv.DictReader | None = None
+        self.position = 0          # index of the next row the reader returns
+        self.opened = 0            # how often the file was (re)opened; for tests/logs
+
+    def close(self) -> None:
+        if self.handle is not None:
+            self.handle.close()
+        self.key = self.handle = self.reader = None
+        self.position = 0
+
+    def _open(self, key: tuple[str, int, int]) -> None:
+        self.close()
+        self.handle = DATASET_PATH.open(newline="", encoding="utf-8")
+        self.reader = csv.DictReader(self.handle)
+        self.key = key
+        self.opened += 1
+
+    def read(self, offset: int, batch_size: int) -> list[dict[str, object]]:
+        if batch_size <= 0:
+            return []
+        stat = DATASET_PATH.stat()
+        key = (str(DATASET_PATH), stat.st_mtime_ns, stat.st_size)
+        with self.lock:
+            try:
+                if self.key != key or offset < self.position:
+                    self._open(key)
+                assert self.reader is not None
+                while self.position < offset and next(self.reader, None) is not None:
+                    self.position += 1
+                rows: list[dict[str, object]] = []
+                if self.position == offset:
+                    for raw in self.reader:
+                        self.position += 1
+                        rows.append(_parse_row(raw))
+                        if len(rows) >= batch_size:
+                            break
+                return rows
+            except Exception:
+                self.close()          # an interrupted read leaves the position unknown
+                raise
+
+
+_dataset_cursor = _DatasetCursor()
+
+
 def _read_batch(offset: int, batch_size: int) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    with DATASET_PATH.open(newline="", encoding="utf-8") as source:
-        reader = csv.DictReader(source)
-        for index, raw in enumerate(reader):
-            if index < offset:
-                continue
-            if len(rows) >= batch_size:
-                break
-            row: dict[str, object] = {key: value for key, value in raw.items() if key and value != ""}
-            for key, cast in NUMERIC_FIELDS.items():
-                if key in row:
-                    row[key] = cast(row[key])  # type: ignore[arg-type]
-            rows.append(row)
-    return rows
+    return _dataset_cursor.read(offset, batch_size)
 
 
 async def _read_batch_with_retry(offset: int, batch_size: int) -> list[dict[str, object]]:

@@ -89,6 +89,20 @@ class ReliableQueue:
     def _score(env: JobEnvelope) -> int:
         return env.priority * PRIORITY_STEP + int(time.time() * 1000)
 
+    async def publish_many(self, envs: list[JobEnvelope]) -> None:
+        """Publish a batch with one ZADD instead of one round trip per job.
+
+        Scores rise by 1 ms per job so the batch is consumed in list order
+        (jobs with equal scores would come out in JSON-text order instead).
+        """
+        if not envs:
+            return
+        now_ms = int(time.time() * 1000)
+        await self.redis.zadd(self.ready, {
+            env.model_dump_json(): env.priority * PRIORITY_STEP + now_ms + index
+            for index, env in enumerate(envs)
+        })
+
     # ------------------------------------------------------------- consumer
     async def consume(self) -> JobEnvelope | None:
         """Lấy 1 job (không chặn). Trả None nếu hàng đợi trống."""
