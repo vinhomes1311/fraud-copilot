@@ -267,6 +267,11 @@ curl http://localhost:8080/healthz
 
 Dashboard mở tại <http://localhost:8080/>.
 
+Bất kỳ tài khoản đã đăng nhập nào cũng có mục **Fault Injection** để mô phỏng
+dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
+ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
+lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
+
 Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
 điều khiển. Trạng thái,
 tiến độ và tốc độ được lưu dùng chung trên server nên các tab dashboard đồng bộ với nhau; dừng ở một tab
@@ -641,7 +646,7 @@ PostgreSQL bằng secret manager hoặc environment injection.
 | `LLM_RETRIEVER` | `playbook` cho API / `ollama` cho Ollama | Nguồn context |
 | `LLM_STUB_LATENCY_S` | `1.0` | Độ trễ giả lập |
 | `LLM_STUB_FAIL_RATE` | `0.0` | Tỉ lệ lỗi giả lập |
-| `FAULT_INJECTION_ENABLED` | `true` | Cho phép tiêm lỗi dịch vụ ML |
+| `FAULT_INJECTION_ENABLED` | `true` | Cho phép tiêm lỗi dịch vụ ML và LLM |
 | `ML_FAULT_RATE` | `0.0` | Tỉ lệ lỗi ML mặc định (0..1) |
 | `ML_FAULT_LATENCY_MS` | `0` | Độ trễ ML mặc định (ms) |
 | `DRIFT_MONITOR_INTERVAL_S` | `60` | Chu kỳ tính drift và cập nhật metric |

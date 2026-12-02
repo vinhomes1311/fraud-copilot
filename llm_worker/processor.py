@@ -8,6 +8,7 @@ from typing import Any
 
 from fraud_common.config import get_settings
 from fraud_common.db import Database
+from fraud_common.faults import LLMFaultProvider
 from fraud_common.metrics import BREAKER_STATE, BRIEFS, STAGE_SECONDS
 from fraud_common.resilience import CircuitBreaker
 from fraud_common.schemas import BriefStatus, GenerateBriefPayload, JobEnvelope
@@ -27,7 +28,8 @@ class CaseNotReady(Exception):
 
 
 class BriefProcessor:
-    def __init__(self, db: Database, *, http=None) -> None:
+    def __init__(self, db: Database, *, http=None,
+                 llm_faults: LLMFaultProvider | None = None) -> None:
         s = get_settings()
         self.s = s
         self.db = db
@@ -38,6 +40,7 @@ class BriefProcessor:
         self.retriever = get_retriever(playbook=playbook, http=http)
         self.playbook_version = playbook_version(self.retriever)
         self.llm = get_llm_client(playbook=playbook, http=http)
+        self.llm_faults = llm_faults
         self.breaker = CircuitBreaker(s.breaker_failure_threshold, s.breaker_reset_s)
 
     async def handle(self, env: JobEnvelope) -> None:
@@ -54,11 +57,14 @@ class BriefProcessor:
 
         # Timeout + circuit breaker bao quanh lời gọi LLM
         async def _call_llm():
-            return await asyncio.wait_for(self.llm.generate(ctx, chunks), self.s.llm_job_timeout_s)
+            if self.llm_faults is not None:
+                await self.llm_faults.inject()
+            return await self.llm.generate(ctx, chunks)
 
         with STAGE_SECONDS.labels("llm").time():
             try:
-                result = await self.breaker.call(_call_llm)
+                result = await self.breaker.call(
+                    lambda: asyncio.wait_for(_call_llm(), self.s.llm_job_timeout_s))
             finally:
                 BREAKER_STATE.set(1 if self.breaker.is_open else 0)
 

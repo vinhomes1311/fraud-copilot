@@ -62,8 +62,7 @@ class Settings:
     model_required: bool = _s("MODEL_REQUIRED", "true").lower() == "true"
     enable_fault_lab: bool = _s("ENABLE_FAULT_LAB", "false").strip().lower() == "true"
 
-    # Service fault injection (FR-07 tests). Static defaults; the simulator/admin
-    # can override them at runtime through PUT /api/v1/admin/fault-injection.
+    # Service fault injection (FR-07); runtime overrides are shared through Redis.
     fault_injection_enabled: bool = _s("FAULT_INJECTION_ENABLED", "true").lower() == "true"
     ml_fault_rate: float = _f("ML_FAULT_RATE", 0.0)
     ml_fault_latency_ms: float = _f("ML_FAULT_LATENCY_MS", 0.0)

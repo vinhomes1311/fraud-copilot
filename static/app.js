@@ -165,6 +165,9 @@ async function loadFaultLabConfig() {
     showToast(`Could not load Fault Lab configuration: ${error.message}`);
   }
   $("#fault-lab-nav").classList.toggle("hidden", !state.faultLabEnabled);
+  const canInject = Boolean(state.user);
+  $("#fault-injection-controls").classList.toggle("hidden", !canInject);
+  if (state.faultLabEnabled && canInject) await loadFaultInjectionConfig();
 }
 
 function showApp() {
@@ -952,7 +955,7 @@ function setView(view) {
   $("#classifications-nav").classList.toggle("active", classifications);
   $("#manual-review-nav").classList.toggle("active", manualReview);
   $("#fault-lab-nav").classList.toggle("active", faultLab);
-  $("#page-title").textContent = dashboard ? "Risk Overview" : classifications ? "Decision History" : analytics ? "Risk Analytics" : manualReview ? "Manual Review" : faultLab ? "Fault Lab" : "Review Queue";
+  $("#page-title").textContent = dashboard ? "Risk Overview" : classifications ? "Decision History" : analytics ? "Risk Analytics" : manualReview ? "Manual Review" : faultLab ? "Fault Injection" : "Review Queue";
   $("#review-kpi-grid").classList.toggle("hidden", view !== "review");
   $("#analytics-kpi-grid").classList.toggle("hidden", !analytics);
   $("#analytics-decisions").classList.toggle("hidden", !showDecisionSummary);
@@ -975,7 +978,7 @@ function renderFaultLabResult() {
   if (!result) {
     host.innerHTML = state.faultLabError
       ? `<p class="fault-lab-error">${escapeHtml(state.faultLabError)}</p>`
-      : `<p class="muted">Chưa gửi giao dịch nào.</p>`;
+      : `<p class="muted">No test transaction submitted yet.</p>`;
     return;
   }
   const errors = Array.isArray(result.validation_errors) ? result.validation_errors : [];
@@ -986,7 +989,7 @@ function renderFaultLabResult() {
       <dt>status</dt><dd>${escapeHtml(result.status || "QUEUED")}</dd>
       <dt>risk_level</dt><dd>${escapeHtml(result.risk_level || "—")}</dd>
     </dl>
-    <b>validation_errors</b>
+    <b>Validation errors</b>
     <pre>${escapeHtml(errors.length ? JSON.stringify(errors, null, 2) : "[]")}</pre>
     ${result.status === "MANUAL_FALLBACK_UNSCORED"
       ? `<p class="manual-fallback-message">This transaction was routed to Manual Review. <button class="secondary-button" type="button" data-open-manual-review>Open Manual Review</button></p>`
@@ -994,6 +997,50 @@ function renderFaultLabResult() {
     ${state.faultLabError ? `<p class="fault-lab-error">${escapeHtml(state.faultLabError)}</p>` : ""}
   `;
   host.querySelector("[data-open-manual-review]")?.addEventListener("click", () => setView("manual-review"));
+}
+function renderFaultInjectionConfig(config) {
+  $("#ml-failure-rate").value = String(Number((config.failure_rate * 100).toFixed(2)));
+  $("#ml-latency-ms").value = String(config.latency_ms);
+  $("#llm-failure-rate").value = String(Number((config.llm.failure_rate * 100).toFixed(2)));
+  $("#llm-latency-ms").value = String(config.llm.latency_ms);
+  $("#fault-injection-status").textContent = config.enabled
+    ? `Enabled · ML: ${config.active ? "faults active" : "normal"} · LLM: ${config.llm.active ? "faults active" : "normal"}`
+    : "Fault injection is disabled by server configuration.";
+  $("#fault-injection-apply").disabled = !config.enabled;
+}
+async function loadFaultInjectionConfig() {
+  try {
+    renderFaultInjectionConfig(await api("/admin/fault-injection"));
+  } catch (error) {
+    $("#fault-injection-status").textContent = `Could not load configuration: ${error.message}`;
+    $("#fault-injection-apply").disabled = true;
+  }
+}
+async function saveFaultInjectionConfig(clear = false) {
+  const apply = $("#fault-injection-apply");
+  const clearButton = $("#fault-injection-clear");
+  apply.disabled = true;
+  clearButton.disabled = true;
+  $("#fault-injection-status").textContent = "Updating...";
+  try {
+    const config = clear
+      ? await api("/admin/fault-injection", { method: "DELETE" })
+      : await api("/admin/fault-injection", {
+        method: "PUT",
+        body: JSON.stringify({
+          ml_failure_rate: Number($("#ml-failure-rate").value) / 100,
+          ml_latency_ms: Number($("#ml-latency-ms").value),
+          llm_failure_rate: Number($("#llm-failure-rate").value) / 100,
+          llm_latency_ms: Number($("#llm-latency-ms").value),
+        }),
+      });
+    renderFaultInjectionConfig(config);
+  } catch (error) {
+    $("#fault-injection-status").textContent = `Could not update configuration: ${error.message}`;
+    apply.disabled = false;
+  } finally {
+    clearButton.disabled = false;
+  }
 }
 function renderManualReview() {
   const items = state.manualReviewItems;
@@ -1149,7 +1196,7 @@ function buildFaultLabPayload() {
   } else if (mode === "advanced") {
     const advanced = JSON.parse($("#fault-lab-json").value);
     if (!advanced || typeof advanced !== "object" || Array.isArray(advanced)) {
-      throw new Error("Payload phải là một JSON object");
+      throw new Error("Payload must be a JSON object.");
     }
     return { ...advanced, trans_num: state.faultLabPreviewTxnId };
   }
@@ -1184,11 +1231,11 @@ async function pollFaultLabResult(txnId) {
       return;
     }
     if (state.faultLabResult?.txn_id !== txnId) return;
-    state.faultLabError = "Đã gửi giao dịch nhưng chưa nhận được kết quả.";
+    state.faultLabError = "The transaction was submitted, but no result was received.";
     renderFaultLabResult();
   } catch (error) {
     if (state.faultLabResult?.txn_id !== txnId) return;
-    state.faultLabError = `Không thể lấy kết quả: ${error.message}`;
+    state.faultLabError = `Could not retrieve the result: ${error.message}`;
     renderFaultLabResult();
   }
 }
@@ -1589,6 +1636,7 @@ function logout() {
   state.manualReviewTotal = 0;
   $("#manual-review-nav-count").classList.add("hidden");
   $("#fault-lab-nav").classList.add("hidden");
+  $("#fault-injection-controls").classList.add("hidden");
   showLogin();
 }
 $("#logout-button").addEventListener("click", logout);
@@ -1634,6 +1682,8 @@ $("#classifications-nav").addEventListener("click", () => setView("classificatio
 $("#manual-review-nav").addEventListener("click", () => setView("manual-review"));
 $("#fault-lab-nav").addEventListener("click", () => setView("fault-lab"));
 $("#fault-lab-submit").addEventListener("click", submitFaultLab);
+$("#fault-injection-apply").addEventListener("click", () => saveFaultInjectionConfig());
+$("#fault-injection-clear").addEventListener("click", () => saveFaultInjectionConfig(true));
 $("#dashboard-search").addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   $("#search-input").value = event.currentTarget.value.trim();

@@ -3102,6 +3102,19 @@ body { background: #fff7f8; }
 }
 
 .fault-lab-card { padding: 20px; }
+.fault-injection-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+.fault-injection-heading h4 { margin: 0; color: var(--text); font-size: 15px; }
+.fault-injection-heading p, .fault-injection-note { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.fault-injection-badge { padding: 4px 8px; border-radius: 999px; background: #f1eff5; color: #777181; font-size: 9px; font-weight: 800; letter-spacing: .08em; }
+.fault-injection-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.fault-injection-group { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.fault-injection-group legend { padding: 0 6px; color: var(--text); font-size: 12px; font-weight: 700; }
+.fault-injection-group label { color: var(--muted); font-size: 11px; font-weight: 700; }
+.fault-injection-group .fault-lab-input { width: 100%; margin: 0 0 8px; }
+.fault-injection-note { margin: 12px 0; }
+.fault-injection-notice { padding: 12px 14px; border: 1px solid #eadfc1; border-radius: 9px; background: #fffaf0; color: #766138; font-size: 12px; line-height: 1.5; }
+.fault-injection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.fault-injection-actions button { min-height: 38px; }
 .fault-lab-card > label, .fault-lab-options label { display: block; margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .fault-lab-select, .fault-lab-input { width: min(100%, 520px); margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfe; color: var(--text); }
 .fault-lab-options { display: grid; gap: 4px; max-width: 520px; margin: 12px 0; }
@@ -3117,6 +3130,9 @@ body { background: #fff7f8; }
 .fault-lab-result dd { margin: 0; font-weight: 600; }
 .fault-lab-result pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 Consolas, monospace; }
 .fault-lab-error { min-height: 18px; color: var(--red); font-size: 12px; }
+@media (max-width: 700px) {
+  .fault-injection-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .manual-review-list { display: grid; gap: 12px; padding: 16px; }
 .manual-review-item { padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .manual-review-item > header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }

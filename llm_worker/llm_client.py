@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import random
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -41,8 +40,6 @@ class StubLLMClient:
     async def generate(self, ctx: dict[str, Any], chunks: list[Chunk]) -> LLMResult:
         s = get_settings()
         await asyncio.sleep(s.llm_stub_latency_s)                  # giả lập độ trễ
-        if random.random() < s.llm_stub_fail_rate:                  # giả lập lỗi để test breaker/fallback
-            raise RuntimeError("stub LLM failure")
         tx = ctx["transaction"]
         brief = BriefContent(
             summary=(f"Transaction {ctx['txn_id']}, amount {tx.get('amt')} at {tx.get('merchant')} "

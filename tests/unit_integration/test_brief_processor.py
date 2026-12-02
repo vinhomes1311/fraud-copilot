@@ -1,8 +1,10 @@
 """Worker lifecycle tests with mocked external services; requires requirements.txt."""
+import asyncio
 from dataclasses import replace
 import unittest
 from unittest.mock import AsyncMock
 
+from fraud_common.faults import InjectedFault
 from fraud_common.schemas import JobEnvelope, BriefContent
 from fraud_common.worker import NonRetryableError
 from llm_worker.llm_client import LLMResult
@@ -74,6 +76,26 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.processor.handle(self.env)
         self.assertEqual(self.db.wexec.await_count, 1)
+
+    async def test_runtime_llm_fault_is_applied_before_generation(self):
+        self.processor.llm_faults = AsyncMock()
+        self.processor.llm_faults.inject.side_effect = InjectedFault("injected LLM service failure")
+        with self.assertRaises(InjectedFault):
+            await self.processor.handle(self.env)
+        self.processor.llm_faults.inject.assert_awaited_once()
+        self.processor.llm.generate.assert_not_awaited()
+
+    async def test_runtime_llm_latency_is_included_in_stage_timeout(self):
+        self.processor.s = replace(self.processor.s, llm_job_timeout_s=0.01)
+        self.processor.llm_faults = AsyncMock()
+
+        async def inject_delay():
+            await asyncio.sleep(0.05)
+
+        self.processor.llm_faults.inject.side_effect = inject_delay
+        with self.assertRaises(TimeoutError):
+            await self.processor.handle(self.env)
+        self.processor.llm.generate.assert_not_awaited()
 
     async def test_token_budget_records_terminal_fallback(self):
         """#sym:test_token_budget_records_terminal_fallback

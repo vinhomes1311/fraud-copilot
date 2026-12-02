@@ -24,4 +24,4 @@ ONLINE_PRECISION = Gauge("fraud_online_precision", "Medium+High precision on rec
 LABEL_COVERAGE = Gauge("fraud_label_coverage", "Share of recent scoring results that already have a label")
 LABELLED_FRAUDS = Gauge("fraud_online_labelled_frauds", "Labelled frauds behind the online recall figure")
 # Service fault injection (simulator / admin); counts only injected, not real, failures.
-INJECTED_FAULTS = Counter("fraud_injected_faults_total", "Injected ML service faults", ["kind"])
+INJECTED_FAULTS = Counter("fraud_injected_faults_total", "Injected service faults", ["kind"])

@@ -73,13 +73,13 @@ async def fault_lab_config():
 @router.post("/fault-lab/transactions", status_code=202, dependencies=[Depends(current_user)])
 async def ingest_fault_lab_transaction(request: Request):
     if not state.settings.enable_fault_lab:
-        raise HTTPException(404, "Fault Lab chưa được bật")
+        raise HTTPException(404, "Fault Lab is disabled.")
     try:
         body = await request.json()
     except Exception:
-        raise HTTPException(400, "Body không phải JSON")
+        raise HTTPException(400, "Request body must be valid JSON.")
     if not isinstance(body, dict):
-        raise HTTPException(400, "Body phải là JSON object")
+        raise HTTPException(400, "Request body must be a JSON object.")
     if "is_fraud" in body:
         body.pop("is_fraud")
         LABEL_LEAK_DROPPED.inc()

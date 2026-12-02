@@ -83,7 +83,7 @@
           <button id="review-nav" class="nav-item" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="classifications-nav" class="nav-item" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
           <button id="manual-review-nav" class="nav-item" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
-          <button id="fault-lab-nav" class="nav-item hidden" title="Fault Lab">Fault Lab</button>
+          <button id="fault-lab-nav" class="nav-item hidden" title="Fault Injection">Fault Injection</button>
         </nav>
         <label class="global-search"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="dashboard-search" type="search" placeholder="Tìm mã case hoặc giao dịch..." aria-label="Tìm mã case hoặc giao dịch"><kbd>Enter</kbd></label>
         <div class="topbar-actions"><span class="live-status"><i></i> Scoring active</span><button id="refresh-button" class="icon-button" title="Refresh"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 0 0-12-4L5 10" /><path d="M4 17v-5h5" /><path d="M5 12a7 7 0 0 0 12 4l2-2" /></svg></button><button id="account-button" class="account-button" type="button" aria-label="Open account profile" aria-haspopup="dialog" aria-controls="profile-dialog"><span class="avatar" id="user-avatar">A</span><span class="user-meta"><b id="user-name">Analyst</b><small id="user-role">Risk Analyst</small></span></button></div>
@@ -170,17 +170,49 @@
             </section>
           </section>
           <section id="fault-lab-content" class="fault-lab-content hidden">
-            <div class="section-heading"><div><h3>Fault Lab</h3><p>Chọn loại lỗi cần mô phỏng rồi gửi vào hệ thống.</p></div></div>
+            <div class="section-heading"><div><h3>Fault Injection</h3><p>Simulate data, ML, and LLM failures to test retry and fallback behavior.</p></div></div>
+            <section id="fault-injection-controls" class="queue-card fault-lab-card hidden">
+              <div class="fault-injection-heading">
+                <div><h4>Service failures</h4><p>Applies to new jobs; runtime settings are shared across the local stack.</p></div>
+                <span class="fault-injection-badge">RUNTIME</span>
+              </div>
+              <div class="fault-injection-grid">
+                <fieldset class="fault-injection-group">
+                  <legend>ML inference</legend>
+                  <label for="ml-failure-rate">Failure rate (%)</label>
+                  <input id="ml-failure-rate" class="fault-lab-input" type="number" min="0" max="100" step="0.1" value="0" />
+                  <label for="ml-latency-ms">Additional latency (ms)</label>
+                  <input id="ml-latency-ms" class="fault-lab-input" type="number" min="0" max="10000" step="100" value="0" />
+                </fieldset>
+                <fieldset class="fault-injection-group">
+                  <legend>LLM / API</legend>
+                  <label for="llm-failure-rate">Simulated failure rate (%)</label>
+                  <input id="llm-failure-rate" class="fault-lab-input" type="number" min="0" max="100" step="0.1" value="0" />
+                  <label for="llm-latency-ms">Additional latency (ms)</label>
+                  <input id="llm-latency-ms" class="fault-lab-input" type="number" min="0" max="10000" step="100" value="0" />
+                </fieldset>
+              </div>
+              <p class="fault-injection-note">ML failures are retried, then routed to Manual Review. LLM failures are retried, then use a rule-based brief. Failed transactions are never downgraded to LOW.</p>
+              <div class="fault-injection-actions">
+                <button id="fault-injection-apply" class="primary-button" type="button">Apply</button>
+                <button id="fault-injection-clear" class="secondary-button" type="button">Reset to defaults</button>
+              </div>
+              <p id="fault-injection-status" class="fault-lab-error" role="status" aria-live="polite"></p>
+            </section>
             <section class="queue-card fault-lab-card">
-              <label for="fault-lab-kind">Chọn loại lỗi</label>
+              <div class="fault-injection-heading">
+                <div><h4>Invalid transaction data</h4><p>Send a malformed transaction to test validation and manual fallback.</p></div>
+                <span class="fault-injection-badge">DATA</span>
+              </div>
+              <label for="fault-lab-kind">Fault type</label>
               <select id="fault-lab-kind" class="fault-lab-select">
-                <option value="missing">Thiếu trường bắt buộc</option>
-                <option value="type">Sai kiểu dữ liệu</option>
-                <option value="invalid">Giá trị không hợp lệ</option>
-                <option value="advanced">Tùy chỉnh JSON nâng cao</option>
+                <option value="missing">Missing required field</option>
+                <option value="type">Incorrect data type</option>
+                <option value="invalid">Invalid value</option>
+                <option value="advanced">Custom JSON payload</option>
               </select>
               <div id="fault-lab-missing-options" class="fault-lab-options hidden">
-                <label for="fault-lab-missing-field">Trường cần bỏ</label>
+                <label for="fault-lab-missing-field">Field to omit</label>
                 <select id="fault-lab-missing-field" class="fault-lab-select">
                   <option value="amt">amt</option>
                   <option value="cc_num">cc_num</option>
@@ -189,25 +221,25 @@
                 </select>
               </div>
               <div id="fault-lab-type-options" class="fault-lab-options hidden">
-                <label for="fault-lab-type-field">Trường sai kiểu</label>
+                <label for="fault-lab-type-field">Field with incorrect type</label>
                 <select id="fault-lab-type-field" class="fault-lab-select">
                   <option value="amt">amt</option>
                   <option value="lat">lat</option>
                   <option value="long">long</option>
                 </select>
-                <label for="fault-lab-type-value">Giá trị lỗi</label>
+                <label for="fault-lab-type-value">Invalid value</label>
                 <input id="fault-lab-type-value" class="fault-lab-input" value="abc" />
               </div>
               <div id="fault-lab-invalid-options" class="fault-lab-options hidden">
-                <label for="fault-lab-invalid-value">Giá trị cần gửi</label>
+                <label for="fault-lab-invalid-value">Invalid value to send</label>
                 <select id="fault-lab-invalid-value" class="fault-lab-select">
-                  <option value="amt">amt âm (-100)</option>
-                  <option value="lat">lat vượt phạm vi (999)</option>
-                  <option value="long">long vượt phạm vi (999)</option>
+                  <option value="amt">Negative amt (-100)</option>
+                  <option value="lat">Out-of-range lat (999)</option>
+                  <option value="long">Out-of-range long (999)</option>
                 </select>
               </div>
               <div id="fault-lab-advanced-options" class="fault-lab-options hidden">
-                <label for="fault-lab-json">Payload transaction (JSON)</label>
+                <label for="fault-lab-json">Transaction payload (JSON)</label>
                 <textarea id="fault-lab-json" class="fault-lab-json" spellcheck="false">{
   "trans_num": "fault-lab-template",
   "trans_date_trans_time": "2026-01-15T12:00:00Z",
@@ -225,10 +257,10 @@
               </div>
               <p id="fault-lab-input-error" class="fault-lab-error" role="alert"></p>
               <details class="fault-lab-preview">
-                <summary>Payload sẽ gửi</summary>
+                <summary>Request payload preview</summary>
                 <pre id="fault-lab-preview-json"></pre>
               </details>
-              <button id="fault-lab-submit" class="primary-button" type="button">Gửi vào hệ thống</button>
+              <button id="fault-lab-submit" class="primary-button" type="button">Send test transaction</button>
               <div id="fault-lab-result" class="fault-lab-result" role="status" aria-live="polite"></div>
             </section>
           </section>
