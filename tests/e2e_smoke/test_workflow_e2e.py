@@ -229,6 +229,27 @@ async def test_entire_workflow(monkeypatch, provider):
                     assert [row['risk_level'] for row in items] == ['HIGH', 'MEDIUM', 'LOW']
                     high_case = ids['HIGH_case']
                     medium_case = ids['MEDIUM_case']
+                    feedback_path = f'/api/v1/cases/{medium_case}/brief/feedback'
+                    original_brief = await get_case(medium_case)
+                    version = original_brief['brief_feedback_version']
+                    assert version and original_brief['brief_feedback'] is None
+                    vote = {'brief_version': version, 'useful': True, 'note': ' Clear checklist. '}
+                    response = await http.put(feedback_path, headers=headers['admin'], json=vote)
+                    assert response.status_code == 403
+                    response = await http.put(feedback_path, headers=headers['analyst'], json=vote)
+                    assert response.json() == {'useful': True, 'note': 'Clear checklist.'}
+                    assert (await get_case(medium_case, 'lead'))['brief_feedback'] is None
+                    response = await http.put(feedback_path, headers=headers['lead'], json={**vote, 'note': None})
+                    assert response.status_code == 200
+                    response = await http.put(feedback_path, headers=headers['analyst'],
+                                              json={**vote, 'useful': False, 'note': 'Needs more detail.'})
+                    assert response.status_code == 200
+                    after_feedback = await get_case(medium_case)
+                    assert after_feedback['brief_feedback'] == {'useful': False, 'note': 'Needs more detail.'}
+                    assert after_feedback['status'] == original_brief['status']
+                    assert after_feedback['actions'] == original_brief['actions']
+                    assert (await get_case(medium_case, 'lead'))['brief_feedback'] == {'useful': True, 'note': None}
+
                     response = await http.post(f'/api/v1/cases/{high_case}/resolve',
                         headers=headers['analyst'], json={'decision': 'CLOSE'})
                     assert response.status_code == 403
@@ -258,6 +279,10 @@ async def test_entire_workflow(monkeypatch, provider):
                     assert response.status_code == 202, response.text
                     case = await eventually(lambda: get_case(medium_case),
                         lambda row: row['brief_status'] == 'READY', 'brief regeneration')
+                    assert case['brief_feedback_version'] != version and case['brief_feedback'] is None
+                    assert (await http.put(feedback_path, headers=headers['analyst'], json=vote)).status_code == 409
+                    assert await state.db.rfetchval('SELECT count(*) FROM brief_feedback WHERE case_id=$1',
+                                                    medium_case) == 2
                     saved_score = (case['calibrated_prob'], case['risk_level'])
                     if provider == 'api':
                         fail_llm = True
@@ -271,6 +296,7 @@ async def test_entire_workflow(monkeypatch, provider):
                     failed = await eventually(lambda: get_case(medium_case),
                         lambda row: row['brief_status'] == 'FAILED_TIMEOUT', 'retry exhaustion/fallback')
                     assert failed['brief']['source'] == 'rule_based'
+                    assert failed['brief_feedback_version'] is None
                     assert failed['brief_attempts'] == 2
                     assert (failed['calibrated_prob'], failed['risk_level']) == saved_score
                     assert (await llm_queue.depth())['dead'] == 1

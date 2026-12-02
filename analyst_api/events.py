@@ -19,6 +19,8 @@ async def enqueue_brief(
     *, case_id: int, txn_id: str, level: RiskLevel, trace_id: str,
     regenerate: bool = False, requested_by: str = "system",
 ) -> JobEnvelope:
+    if level == RiskLevel.LOW:
+        raise ValueError("Briefs require a MEDIUM or HIGH risk level")
     env = JobEnvelope(
         job_type=JOB_GENERATE_BRIEF, priority=llm_priority(level), trace_id=trace_id,
         payload=GenerateBriefPayload(case_id=case_id, txn_id=txn_id, risk_level=level,
@@ -36,5 +38,7 @@ async def enqueue_brief(
 
 async def handle_case_created(env: JobEnvelope) -> None:
     ev = CaseCreatedEvent.model_validate(env.payload)
+    if ev.risk_level == RiskLevel.LOW:
+        return
     await enqueue_brief(case_id=ev.case_id, txn_id=ev.txn_id, level=ev.risk_level, trace_id=env.trace_id)
     log.info("đã đẩy job brief", extra={"ctx": {"case_id": ev.case_id, "trace_id": env.trace_id}})

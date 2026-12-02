@@ -455,7 +455,8 @@ mật khẩu đã hash.
 | `PUT` | `/api/v1/cases/{case_id}/assign` | Analyst, Risk Lead | Gán hoặc bỏ gán case |
 | `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | `CONFIRMED_FRAUD`, `DISMISSED`, `INSUFFICIENT_EVIDENCE`; ghi lịch sử và audit |
 | `POST` | `/api/v1/cases/{case_id}/resolve` | Risk Lead | `CLOSE` hoặc `RETURN` case escalated |
-| `POST` | `/api/v1/cases/{case_id}/brief:regenerate` | Analyst, Risk Lead | Queue tạo lại brief |
+| `POST` | `/api/v1/cases/{case_id}/brief:regenerate` | Analyst, Risk Lead | Queue tạo lại brief cho case MEDIUM/HIGH. Case LOW trả về HTTP 409 |
+| `PUT` | `/api/v1/cases/{case_id}/brief/feedback` | Analyst, Risk Lead | Save or update a Useful / Not useful rating and optional note for a generated brief |
 | `GET` / `PUT` | `/api/v1/admin/threshold-config` | Admin | Đọc/cập nhật ngưỡng risk có version |
 | `GET` | `/api/v1/admin/queues` | Admin | Độ sâu các queue |
 | `GET` | `/healthz` | Public | Health check |

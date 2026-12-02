@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from fraud_common.config import get_settings
 from fraud_common.queues import QUEUE_CASE_EVENTS, QUEUE_LLM_JOBS, QUEUE_ML_JOBS
@@ -145,6 +145,19 @@ class AssignmentRequest(BaseModel):
 class OutcomeRequest(BaseModel):
     outcome: CaseOutcome
     note: str | None = Field(default=None, max_length=2000)
+
+
+class BriefFeedbackRequest(BaseModel):
+    brief_version: str = Field(min_length=1, max_length=128)
+    useful: StrictBool
+    note: str | None = Field(default=None, max_length=1000)
+
+
+_RATEABLE_BRIEF_VERSION = """
+    CASE WHEN b.status = 'READY' AND jsonb_typeof(b.brief) = 'object'
+         THEN COALESCE(b.generation_id, 'legacy:' || b.case_id::text)
+    END
+"""
 
 
 _CASE_PAGE_JOINS = """
@@ -613,7 +626,7 @@ async def list_manual_review_queue(
 @router.get("/{case_id}")
 async def get_case(case_id: int, user: User = Depends(any_reviewer)):
     row = await state.db.rfetchrow(
-        """WITH numbered_cases AS (
+        f"""WITH numbered_cases AS (
                SELECT c.*,
                       row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
                FROM cases c
@@ -625,17 +638,49 @@ async def get_case(case_id: int, user: User = Depends(any_reviewer)):
                   s.raw_model_score, s.calibrated_prob, s.model_version, s.threshold_config_version,
                   s.features, s.explanations,
                   b.status AS brief_status, b.brief, b.citations, b.attempts AS brief_attempts, b.last_error,
-                  b.model_name AS brief_model, b.prompt_version, b.playbook_version
+                  b.model_name AS brief_model, b.prompt_version, b.playbook_version,
+                  current_brief.version AS brief_feedback_version,
+                  CASE WHEN f.reviewer IS NOT NULL
+                       THEN jsonb_build_object('useful', f.useful, 'note', f.note) END AS brief_feedback
            FROM numbered_cases c
            JOIN transactions t ON t.txn_id = c.txn_id
            JOIN scoring_results s ON s.txn_id = c.txn_id
            LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE c.case_id = $1""", case_id)
+           LEFT JOIN LATERAL (SELECT {_RATEABLE_BRIEF_VERSION} AS version) current_brief ON true
+           LEFT JOIN brief_feedback f ON f.case_id = c.case_id
+                AND f.generation = current_brief.version AND f.reviewer = $2
+           WHERE c.case_id = $1""", case_id, user.username)
     if row is None:
         raise HTTPException(404, "Không tìm thấy case")
     actions = await state.db.rfetch(
         "SELECT actor, role, action, note, created_at FROM case_actions WHERE case_id=$1 ORDER BY id", case_id)
     return {**dict(row), "actions": [dict(a) for a in actions]}
+
+
+@router.put("/{case_id}/brief/feedback")
+async def save_brief_feedback(case_id: int, body: BriefFeedbackRequest, request: Request,
+                              user: User = Depends(any_reviewer)):
+    note = (body.note or "").strip() or None
+    async with state.db.write_tx() as conn:
+        # Serialize with regeneration so the vote applies to the brief that was viewed.
+        version = await conn.fetchval(
+            f"SELECT {_RATEABLE_BRIEF_VERSION} FROM case_briefs b WHERE b.case_id = $1 FOR UPDATE", case_id)
+        if version is None:
+            if not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM cases WHERE case_id = $1)", case_id):
+                raise HTTPException(404, "Case not found.")
+            raise HTTPException(409, "Feedback is available when the brief is ready.")
+        if version != body.brief_version:
+            raise HTTPException(409, "The brief has changed. Reopen the case to rate the latest brief.")
+        await conn.execute(
+            """INSERT INTO brief_feedback (case_id, generation, reviewer, useful, note)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (case_id, generation, reviewer) DO UPDATE
+                   SET useful = EXCLUDED.useful, note = EXCLUDED.note, updated_at = now()""",
+            case_id, version, user.username, body.useful, note)
+        await write_audit(conn, actor=user.username, event="brief.feedback_saved", entity="case",
+                          entity_id=case_id, detail={"brief_version": version, "useful": body.useful},
+                          trace_id=request.headers.get("x-request-id") or uuid4().hex)
+    return {"useful": body.useful, "note": note}
 
 
 @router.post("/manual", status_code=201)
@@ -785,6 +830,13 @@ async def regenerate_brief(case_id: int, request: Request,
                            user: User = Depends(require_roles(Role.ANALYST, Role.RISK_LEAD))):
     """Analyst tạo lại brief. Giới hạn số lần/giờ để bảo vệ ngân sách token."""
     trace_id = request.headers.get("x-request-id") or uuid4().hex
+    row = await state.db.wfetchrow("SELECT txn_id, risk_level FROM cases WHERE case_id=$1", case_id)
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy case")
+    level = RiskLevel(row["risk_level"])
+    if level == RiskLevel.LOW:
+        raise HTTPException(409, "Chỉ tạo brief cho case MEDIUM hoặc HIGH")
+
     key = f"regen:{case_id}"
     count = await state.redis.incr(key)
     if count == 1:
@@ -792,10 +844,7 @@ async def regenerate_brief(case_id: int, request: Request,
     if count > state.settings.regen_limit_per_hour:
         raise HTTPException(429, "Đã vượt giới hạn tạo lại brief cho case này")
 
-    row = await state.db.wfetchrow("SELECT txn_id, risk_level FROM cases WHERE case_id=$1", case_id)
-    if row is None:
-        raise HTTPException(404, "Không tìm thấy case")
-    env = await enqueue_brief(case_id=case_id, txn_id=row["txn_id"], level=RiskLevel(row["risk_level"]),
+    env = await enqueue_brief(case_id=case_id, txn_id=row["txn_id"], level=level,
                               trace_id=trace_id, regenerate=True, requested_by=user.username)
     async with state.db.write_tx() as conn:
         await write_audit(conn, actor=user.username, event="brief.regenerate", entity="case",

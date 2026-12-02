@@ -13,6 +13,7 @@ from copilot.contracts import fields, number, validate_selection
 from fraud_common.config import get_settings
 from .llm_client import LLMResult
 from .rag import Chunk
+from .analyst_insights import brief_insights
 from .brief_renderer import render_brief
 from .narrative import brief_schema, prompt_payload, validate_rationales
 from .playbook import KB_PATH, load_snapshot
@@ -271,7 +272,7 @@ class OllamaClient:
 
     def resolve_selection(self, content, schema, evidence, required):
         selection, raw = self.parse_selection(content, evidence)
-        return selection['checklist_ids'], raw
+        return selection['checklist_ids'], raw, None
 
     def format_rationales(self, raw, rules, evidence):
         return validate_rationales(raw, rules, evidence), 'llm'
@@ -318,7 +319,7 @@ class OllamaClient:
         counts = [result.get('prompt_eval_count'), result.get('eval_count')]
         if any(type(n) is not int or n < 0 for n in counts):
             raise ValueError('Missing/invalid token usage')
-        rules, raw_rationales = self.resolve_selection(result['message']['content'], schema, evidence, required)
+        rules, raw_rationales, insight = self.resolve_selection(result['message']['content'], schema, evidence, required)
         selection = {'evidence_ids': list(evidence), 'checklist_ids': rules}
         validate_selection(selection, evidence, selected_chunks)
         if not set(selection['checklist_ids']) <= priorities.keys():
@@ -328,7 +329,8 @@ class OllamaClient:
         rationales, origin = self.format_rationales(raw_rationales, rules, evidence)
         chosen = {c['id']:c for c in selected_chunks}
         actions = [chosen[i] for i in selection['checklist_ids']]
-        brief = render_brief(evidence, actions, rationales=rationales, rationale_origin=origin)
+        brief = render_brief(evidence, actions, rationales=rationales, rationale_origin=origin,
+                             insight=insight, insights=brief_insights(evidence, insight))
         return LLMResult(brief=brief,tokens_used=sum(counts),model_name=model,
                          system_prompt=self.system_prompt())
 

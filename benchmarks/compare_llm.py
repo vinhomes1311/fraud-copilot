@@ -415,8 +415,7 @@ def mock_response(request):
     context = json.loads(payload['messages'][1]['content'])
     if 'facts' in context:
         schema = payload['response_format']['json_schema']['schema']
-        option = schema['properties']['checklist_option']['enum'][0]
-        content = json.dumps({'checklist_option': option})
+        content = json.dumps({key: schema['properties'][key]['enum'][0] for key in schema['required']})
     else:
         ids = ['PB-03', 'PB-05'] if 'EV-HISTORY-GAP' in context['evidence'] else ['PB-01', 'PB-03']
         available = [c['id'] for c in context['playbook']]

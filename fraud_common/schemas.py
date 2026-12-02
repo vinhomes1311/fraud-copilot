@@ -25,6 +25,7 @@ class BriefStatus(StrEnum):
     PENDING = "PENDING"
     RUNNING = "RUNNING"
     READY = "READY"
+    SKIPPED = "SKIPPED"
     FAILED_TIMEOUT = "FAILED_TIMEOUT"
     FAILED = "FAILED"
 
@@ -177,6 +178,15 @@ class ChecklistItem(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
 
 
+class AnalystInsight(BaseModel):
+    id: str
+    title: str
+    deduction: str
+    next_check: str
+    evidence: dict[str, str]
+    decision_relevance: str | None = None
+
+
 class BriefContent(BaseModel):
     summary: str
     key_signals: list[str]
@@ -184,3 +194,5 @@ class BriefContent(BaseModel):
     citations: list[Citation]
     source: Literal["llm", "rule_based"] = "llm"
     rationale_origin: Literal["llm", "renderer"] = "llm"
+    insight: AnalystInsight | None = None
+    insights: list[AnalystInsight] = Field(default_factory=list)
