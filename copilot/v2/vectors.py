@@ -5,9 +5,8 @@ import os
 from uuid import uuid4
 import urllib.request
 from pathlib import Path
-from ..contracts import ContractError, number
+from ..contracts import ContractError, fingerprint, number
 from ..providers import OllamaProvider
-from ..service import fingerprint
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

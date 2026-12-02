@@ -2,9 +2,8 @@ import copy
 import time
 import urllib.error
 from datetime import datetime, timezone
-from ..contracts import ContractError
+from ..contracts import ContractError, fingerprint, validate_selection
 from ..providers import PROMPT_VERSION
-from ..service import fingerprint, validate_selection
 from .contracts import validate
 
 
