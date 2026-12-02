@@ -2,8 +2,7 @@
 
 - `compare_llm.py`: offline plan, mock runs and opt-in live comparisons.
 - `playbook_eval.py`: validate frozen references and score generated reports.
-- `compare_playbook_runs.py` / `run_playbook_v1_control.py`: reproduce historical comparisons.
-- `fixtures/`: versioned synthetic cases and the historical control playbook.
+- `fixtures/`: versioned synthetic cases.
 - `config/`: versioned benchmark architecture and limits.
 
 Usage: [benchmark guide](../docs/benchmarks/README.md).

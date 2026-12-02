@@ -8,9 +8,8 @@ from contextlib import nullcontext
 from functools import partial
 
 import httpx
-from copilot.service import validate_selection
 from copilot.v2.vectors import normalize
-from copilot.contracts import fields, number
+from copilot.contracts import fields, number, validate_selection
 from fraud_common.config import get_settings
 from .llm_client import LLMResult
 from .rag import Chunk

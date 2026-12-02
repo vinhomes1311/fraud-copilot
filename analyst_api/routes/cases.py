@@ -92,6 +92,27 @@ async def _decision_summary() -> dict:
     return dict(row)
 
 
+async def _decision_breakdown() -> list[dict]:
+    rows = await state.db.rfetch(
+        """SELECT c.risk_level, latest.action, count(*) AS decision_count
+           FROM cases c
+           JOIN LATERAL (
+               SELECT ca.action
+               FROM case_actions ca
+               WHERE ca.case_id = c.case_id
+                 AND ca.action IN (
+                     'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
+                     'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE', 'NEEDS_MORE_INFO'
+                 )
+               ORDER BY ca.created_at DESC, ca.id DESC
+               LIMIT 1
+           ) latest ON true
+           WHERE c.risk_level IN ('HIGH', 'MEDIUM', 'LOW')
+           GROUP BY c.risk_level, latest.action"""
+    )
+    return [dict(row) for row in rows]
+
+
 def can_update_outcome(status: CaseStatus | str, has_previous_outcome: bool) -> bool:
     status_value = status.value if isinstance(status, CaseStatus) else status
     if status_value in {CaseStatus.CLOSED.value, CaseStatus.CONFIRMED_SIMULATED.value}:
@@ -254,30 +275,14 @@ async def list_analytics_transactions(
     )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
-    decision_breakdown = await state.db.rfetch(
-        """SELECT c.risk_level, latest.action, count(*) AS decision_count
-           FROM cases c
-           JOIN LATERAL (
-               SELECT ca.action
-               FROM case_actions ca
-               WHERE ca.case_id = c.case_id
-                 AND ca.action IN (
-                     'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                     'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE', 'NEEDS_MORE_INFO'
-                 )
-               ORDER BY ca.created_at DESC, ca.id DESC
-               LIMIT 1
-           ) latest ON true
-           WHERE c.risk_level IN ('HIGH', 'MEDIUM', 'LOW')
-           GROUP BY c.risk_level, latest.action"""
-    )
+    decision_breakdown = await _decision_breakdown()
     return {
         "items": [dict(r) for r in rows],
         "limit": limit,
         "offset": offset,
         "total": total,
         "decision_summary": dict(decision_summary),
-        "decision_breakdown": [dict(r) for r in decision_breakdown],
+        "decision_breakdown": decision_breakdown,
         **summary,
     }
 
@@ -321,23 +326,7 @@ async def get_dashboard_analytics(
            FROM scoring_results s
            LEFT JOIN cases c ON c.txn_id = s.txn_id"""
     )
-    decision_breakdown = await state.db.rfetch(
-        """SELECT c.risk_level, latest.action, count(*) AS decision_count
-           FROM cases c
-           JOIN LATERAL (
-               SELECT ca.action
-               FROM case_actions ca
-               WHERE ca.case_id = c.case_id
-                 AND ca.action IN (
-                     'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                     'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE', 'NEEDS_MORE_INFO'
-                 )
-               ORDER BY ca.created_at DESC, ca.id DESC
-               LIMIT 1
-           ) latest ON true
-           WHERE c.risk_level IN ('HIGH', 'MEDIUM', 'LOW')
-           GROUP BY c.risk_level, latest.action"""
-    )
+    decision_breakdown = await _decision_breakdown()
     recent_cases = await state.db.rfetch(
         """SELECT c.case_id, c.txn_id, c.risk_level, c.status, c.created_at,
                   s.calibrated_prob,
@@ -392,7 +381,7 @@ async def get_dashboard_analytics(
     )
     return {
         "summary": dict(summary),
-        "decision_breakdown": [dict(row) for row in decision_breakdown],
+        "decision_breakdown": decision_breakdown,
         "recent_cases": [dict(row) for row in recent_cases],
         "signal_health": {
             "window_hours": 24,
