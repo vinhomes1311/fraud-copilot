@@ -33,7 +33,8 @@ def rationale():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('client_type', [APIClient, OllamaClient])
-async def test_generated_explanation_reaches_saved_contract_with_verbatim_source_and_values(client_type):
+async def test_generated_explanation_reaches_saved_contract_with_verbatim_source_and_values(client_type, monkeypatch):
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     ctx = context()
     before = copy.deepcopy(ctx)
     chunks = [Chunk(section_id=c['section_id'], rule_code=c['rule_code'], text=c['text'])

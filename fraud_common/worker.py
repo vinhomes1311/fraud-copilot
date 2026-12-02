@@ -50,25 +50,33 @@ async def run_consumer(
             JOB_SECONDS.labels(queue.name).observe(time.perf_counter() - t0)
             sem.release()
 
-    while not stop.is_set():
-        await sem.acquire()
-        try:
-            env = await queue.consume()
-        except Exception:
-            sem.release()
-            log.exception("consume lỗi (Redis?)")
-            await asyncio.sleep(1)
-            continue
-        if env is None:
-            sem.release()
-            await asyncio.sleep(poll_interval_s)
-            continue
-        task = asyncio.create_task(process(env))
-        running.add(task)
-        task.add_done_callback(running.discard)
-
-    if running:  # graceful shutdown: chờ job đang chạy
-        await asyncio.wait(running, timeout=10)
+    try:
+        while not stop.is_set():
+            await sem.acquire()
+            if stop.is_set():
+                sem.release()
+                break
+            try:
+                env = await queue.consume()
+            except Exception:
+                sem.release()
+                log.exception("consume lỗi (Redis?)")
+                await asyncio.sleep(1)
+                continue
+            if env is None:
+                sem.release()
+                await asyncio.sleep(poll_interval_s)
+                continue
+            task = asyncio.create_task(process(env))
+            running.add(task)
+            task.add_done_callback(running.discard)
+    finally:
+        if running:
+            _, pending = await asyncio.wait(running, timeout=10)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
 
 def install_signal_handlers(stop: asyncio.Event) -> None:

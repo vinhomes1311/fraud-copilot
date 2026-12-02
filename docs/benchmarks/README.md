@@ -243,6 +243,50 @@ Tài liệu giao thức: [Ollama usage](https://docs.ollama.com/api/usage),
 
 ## Case mới cố định trước inference và kiểm tra vận hành
 
+### Holdout mở rộng gồm 300 ca
+
+Bộ `expanded-holdout-v2` giữ nguyên 240 ca của v1 và bổ sung 60 ca mới.
+Bộ này có 60 tình huống gốc, mỗi tình huống đi với 5 tín hiệu hoặc điều kiện
+đối chiếu khác nhau.
+
+| Nhóm | Số ca | Nội dung |
+|---|---:|---|
+| A | 40 | Số tiền bằng, dưới, trên mốc và số tiền bằng 0 |
+| B | 45 | Lịch sử thiếu, rỗng hoặc không đủ dữ liệu so sánh |
+| C | 40 | Trung bình, tổng, độ lệch chuẩn và giới hạn của tỷ lệ so với cực đại |
+| D | 35 | Tần suất trong 1 giờ, 24 giờ và 7 ngày |
+| E | 35 | Raw score, xác suất và dấu của đóng góp đặc trưng |
+| F | 35 | Giờ giao dịch, khoảng cách và tên cột thay thế |
+| G | 35 | Nhiều tín hiệu trọng tâm cùng xuất hiện |
+| H | 35 | Lọc trường ngoài phạm vi bằng chứng |
+
+```powershell
+# Tạo fixture và manifest một lần, sau đó kiểm tra pipeline offline.
+.\.venv\Scripts\python.exe -m benchmarks.build_expanded_holdout
+$cases = 'benchmark_results/fixtures/expanded-holdout-v2/cases.json'
+.\.venv\Scripts\python.exe -m benchmarks.compare_llm --mock --cases $cases --repeats 1 --warmup 0 --concurrency 1 --max-requests 600 --output-dir benchmark_results/expanded-holdout-v2-mock
+.\.venv\Scripts\python.exe -m benchmarks.playbook_eval benchmark_results/expanded-holdout-v2-mock/results.json --cases $cases
+```
+
+Để xem kế hoạch live, bỏ `--mock` và dùng một thư mục kết quả mới. Giữ
+`--concurrency 1`, cùng fixture và cùng chế độ retrieval cho cả hai provider.
+Nếu đo Haiku v29, đặt `LLM_API_BRIEF_MODE=grounded_selection` và ghi lại
+completion cap. Khi có một warm-up mỗi provider, đặt `--warmup 1 --max-requests 602`
+cho hai provider, hoặc `--providers api --warmup 1 --max-requests 301` cho một model API.
+Chỉ thêm `--live` khi muốn gửi request thật. Mỗi đợt chỉ cấu hình một model API.
+`quality.json` và `quality.md` báo số đạt trên số đã lên kế hoạch theo
+provider và nhóm. Đọc p50/p95 trong `summary.md` của cùng đợt.
+
+Fixture và báo cáo được tạo trong `benchmark_results/`, đã Git ignore. Manifest
+lưu hash của fixture, playbook và retrieval policy trước khi gọi model. Giữ
+nguyên các bộ trước để đối chiếu lịch sử. Nhãn checklist là đề xuất từ playbook
+và cần analyst duyệt trước nghiệm thu. Báo tỷ lệ cho cả 300 ca và theo từng nhóm.
+Các ca trong cùng một tình huống gốc có liên hệ, nên số lượng ca không tự
+chứng minh độ tin cậy trên dữ liệu thật. Mốc ≥90% nhận định có căn cứ cần chấm
+từng nhận định của brief theo rubric, riêng với tỷ lệ checklist.
+
+### Holdout lịch sử gồm 36 ca
+
 `fixtures/playbook_holdout_20261118.json` gồm 36 context tổng hợp mới, tách khỏi
 v2 và các case boundary đã dùng để chỉnh code. Các nhóm rule/forbidden/rationale
 được viết từ playbook trước khi gọi model; file manifest cố định SHA-256 của

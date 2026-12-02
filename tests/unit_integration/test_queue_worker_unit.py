@@ -48,22 +48,40 @@ class FakeRedis:
         self.scripts = {}
 
     def register_script(self, script_code: str):
-        # Emulate the _POP_LUA script atomically
+        if "ZPOPMIN" not in script_code:
+            async def settle(keys, args):
+                processing, ready, dead = keys
+                job_id, lease, action, score, payload = args
+                if self.hashes.get(processing, {}).get(job_id) != lease:
+                    return 0
+                if action == "retry":
+                    await self.zadd(ready, {payload: score})
+                elif action == "dead":
+                    await self.lpush(dead, payload)
+                return await self.hdel(processing, job_id)
+
+            return settle
+
         async def run_pop(keys, args):
-            ready_key, proc_key = keys[0], keys[1]
-            deadline = args[0]
+            ready_key, proc_key = keys
+            deadline, token = args
             zset = self.zsets.get(ready_key, {})
             if not zset:
                 return None
             # Find min score (highest priority / earliest timestamp)
             min_member = min(zset.keys(), key=lambda k: zset[k])
             del zset[min_member]
-            job_dict = json.loads(min_member)
-            job_id = job_dict["job_id"]
-            if proc_key not in self.hashes:
-                self.hashes[proc_key] = {}
-            self.hashes[proc_key][job_id] = f"{deadline}|{min_member}"
-            return min_member
+            try:
+                job_id = json.loads(min_member)["job_id"]
+            except (ValueError, KeyError, TypeError):
+                return min_member, ""
+            processing = self.hashes.setdefault(proc_key, {})
+            if job_id in processing:
+                return None
+            raw = min_member.lstrip()
+            lease = f'{deadline}|{{"_queue_lease":"{token}",{raw[1:]}'
+            processing[job_id] = lease
+            return min_member, lease
 
         return run_pop
 
@@ -103,6 +121,26 @@ class FakeRedis:
 # ===========================================================================
 # 1. ReliableQueue Tests
 # ===========================================================================
+
+@pytest.mark.asyncio
+async def test_old_delivery_cannot_settle_a_new_lease(monkeypatch):
+    queue = ReliableQueue(FakeRedis(), "leased", max_attempts=3, visibility_timeout_s=5)
+    now = time.time()
+    monkeypatch.setattr("fraud_common.queues.time.time", lambda: now)
+    await queue.publish(JobEnvelope(job_type="generate_brief", trace_id="tr", payload={}))
+    first = await queue.consume()
+    assert "_queue_lease" not in first.model_dump()
+    now += 6
+    assert await queue.reap_expired() == 1
+    second = await queue.consume()
+    assert second.job_id == first.job_id and second.attempts == 1
+
+    await queue.ack(first)
+    await queue.nack(first, "stale delivery")
+    assert await queue.depth() == {"ready": 0, "processing": 1, "dead": 0}
+    await queue.ack(second)
+    assert await queue.depth() == {"ready": 0, "processing": 0, "dead": 0}
+
 
 @pytest.mark.asyncio
 async def test_reliable_queue_publish_and_consume():
