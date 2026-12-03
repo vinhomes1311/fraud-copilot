@@ -283,6 +283,9 @@ test('case drawer integrates the new sections and copies the full ID without cha
       const classes = new Set();
       elements.set(selector, { innerHTML: '', textContent: '', value: '', handlers: {},
         addEventListener(name, callback) { this.handlers[name] = callback; },
+        setAttribute() {},
+        appendChild(child) { (this.children ||= []).push(child); },
+        closest(parentSelector) { return element(parentSelector); },
         classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name),
           toggle: (name, force) => {
             if (force === true) { classes.add(name); return true; }
