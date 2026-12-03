@@ -1,12 +1,8 @@
+import os
 import sys
 import types
-from pathlib import Path
-import os
-import pytest
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+import pytest
 
 # Mock optional heavyweight ML libraries if not present in the local runner environment
 for mod_name in ("xgboost", "xgboost.core"):

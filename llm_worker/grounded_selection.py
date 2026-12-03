@@ -91,8 +91,7 @@ def parse_option(content, schema):
 def selection_payload(evidence, chunks, schema):
     options = schema['properties']['checklist_option']['enum']
     allowed = {rule for option in options for rule in option.split('|')}
-    facts = case_facts(evidence)
-    facts.update({key: item['text'] for key, item in evidence.items() if key.endswith('-GAP')})
+    facts = case_facts(evidence, include_gaps=True)
     payload = {'facts': facts, 'playbook': [{k: c[k] for k in ('id', 'text', 'selection_role')}
                                            for c in chunks if c['id'] in allowed]}
     if 'insight_option' in schema['properties']:
@@ -143,8 +142,8 @@ _GUIDANCE = {
         'and consider whether the sample supports the comparison you intend to make.'),
     'PB-16': (
         'The standard deviation describes the spread of recorded transaction amounts in the previous 7 days. '
-        'If that spread affects the review, consider it alongside the transaction count for the same window '
-        'and inspect the recorded amounts before concluding whether the spread is meaningful.'),
+        'If that spread affects the review, compare the individual amounts in that window with the recorded '
+        'transaction count to see whether a few purchases account for much of the variation.'),
     'PB-17': (
         'The total for the previous 24 hours represents the sum of the earlier amounts in that window. '
         'If you use the total to investigate spending activity, verify the transactions included in the sum '
@@ -218,9 +217,9 @@ def _render_rationale(evidence, rule):
         if key in evidence:
             amount, reference = evidence['EV-AMOUNT']['value'], evidence[key]['value']
             relation = 'above' if amount > reference else 'below' if amount < reference else 'equal to'
-            text = (f'The transaction amount is {relation} {description}. If this comparison affects review '
-                    'priority, check it alongside the recorded transaction history for that same window and '
-                    'the other case facts before deciding whether the amount calls for further investigation.')
+            text = (f'The transaction amount is {relation} {description}. If this comparison matters to the review, '
+                    'compare the merchant and category with the purchases behind that reference before deciding '
+                    'whether the amount warrants a separate line of inquiry.')
             refs = ['EV-AMOUNT', key]
         else:
             text = _GAP_GUIDANCE['EV-BASELINE-7D-GAP']

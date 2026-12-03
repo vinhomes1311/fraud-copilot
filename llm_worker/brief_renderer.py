@@ -29,7 +29,7 @@ def display_number(value):
     return str(value)
 
 
-def case_facts(evidence):
+def case_facts(evidence, *, include_gaps=False):
     """Return display text keyed by projected evidence ID, never by raw payload."""
     facts = {}
     for key, item in evidence.items():
@@ -77,6 +77,8 @@ def case_facts(evidence):
                 facts[key] = 'No transactions recorded in the previous 7 days.'
         # Missing-data notes, EV-LIMIT and evidence.text stay out of case prose.
         # Missing values remain absent, not zero or a fabricated baseline.
+    if include_gaps:
+        facts.update({key: item['text'] for key, item in evidence.items() if key.endswith('-GAP')})
     return facts
 
 

@@ -253,8 +253,8 @@ Vì vậy nhìn vào PR-AUC, precision, recall, F1 và Recall@Top1%.
 ### Chuẩn bị (một lần)
 
 ```powershell
-python -m pip install -r requirements.txt
-python -m pip install -r requirements-ml.txt   # thêm LightGBM, chỉ cần khi so sánh
+python -m pip install -r requirements/base.txt
+python -m pip install -r requirements/ml.txt   # thêm LightGBM, chỉ cần khi so sánh
 ```
 
 Đặt `fraudTrain.csv` và `fraudTest.csv` của Kaggle vào `data/`.

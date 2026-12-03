@@ -34,7 +34,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install -r requirements/dev.txt
 
       - name: Compile Python sources
         run: python -m compileall -q .
@@ -91,11 +91,11 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
+            requirements/base.txt
+            requirements/dev.txt
 
       - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install -r requirements/dev.txt
 
       - name: Run automated tests
         env:
@@ -175,7 +175,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: python -m pip install -r requirements-dev.txt
+        run: python -m pip install -r requirements/dev.txt
 
       - name: Build E2E service images
         run: docker compose build analyst-api scoring-worker llm-worker

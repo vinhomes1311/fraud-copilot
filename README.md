@@ -70,7 +70,7 @@ Sparkov vào `data\`:
 ```powershell
 git clone https://github.com/vinhomes1311/fraud-copilot.git
 Set-Location fraud-copilot
-python -m pip install -r requirements.txt
+python -m pip install -r requirements/base.txt
 # Đặt fraudTrain.csv và fraudTest.csv trong data\
 python -m ml_pipeline --config ml_pipeline/config.json
 ```

@@ -111,7 +111,7 @@ def fit_lightgbm(x_train, y_train, x_validation, y_validation, context: FitConte
     try:
         import lightgbm as lgb
     except ImportError as exc:
-        raise CandidateUnavailable("lightgbm is not installed (pip install -r requirements-ml.txt)") from exc
+        raise CandidateUnavailable("lightgbm is not installed (pip install -r requirements/ml.txt)") from exc
     preprocessor = build_preprocessor(x_train)
     x_train_transformed = preprocessor.fit_transform(x_train).astype(np.float32)
     x_validation_transformed = preprocessor.transform(x_validation).astype(np.float32)

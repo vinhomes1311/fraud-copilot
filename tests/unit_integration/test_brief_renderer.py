@@ -102,7 +102,9 @@ async def test_history_windows_and_mean_maximum_stay_distinct():
     assert '403' in result.brief.checklist[2].action and '3.09' in result.brief.checklist[2].action
     assert 'No transactions recorded in the previous 7 days.' not in body(result.brief)
     amount, history = result.brief.insights
-    assert 'above the recorded 7-day maximum of 403' in amount.deduction
+    assert 'above the recorded maximum for that window' in amount.deduction
+    assert '403' not in amount.deduction
+    assert amount.evidence['EV-FEATURE-max_amt_7d'].endswith('403.')
     assert 'exceeds every recorded purchase' in amount.decision_relevance
     assert history.id == 'activity_outside_daily_window'
     assert set(history.evidence) == {'EV-FEATURE-trans_count_7d', 'EV-FEATURE-txn_count_24h'}
