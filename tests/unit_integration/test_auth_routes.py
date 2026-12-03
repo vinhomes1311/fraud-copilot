@@ -1,15 +1,19 @@
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
-from analyst_api.auth import User
+from analyst_api.auth import User, create_token
 from analyst_api.routes.auth_routes import (
     LoginRequest,
     active_day_streak,
     get_profile,
     profile_badges,
     register,
+    router,
 )
+from analyst_api.state import state
 from fraud_common.schemas import Role
 
 
@@ -20,6 +24,30 @@ async def test_public_registration_is_disabled():
     with pytest.raises(HTTPException) as exc_info:
         await register()
     assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_session_rechecks_current_role_and_account_status(monkeypatch):
+    class SessionDatabase:
+        active = True
+
+        async def wfetchrow(self, sql, username):
+            assert "active=true" in sql
+            return {"username": username, "role": "risk_lead"} if self.active else None
+
+    database = SessionDatabase()
+    monkeypatch.setattr(state, "db", database)
+    token = create_token(User("analyst1", Role.ANALYST))
+    headers = {"Authorization": f"Bearer {token}"}
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        restored = await client.get("/api/v1/auth/session", headers=headers)
+        assert restored.status_code == 200
+        assert restored.json() == {"username": "analyst1", "role": "risk_lead"}
+        assert restored.headers["Cache-Control"] == "no-store"
+        database.active = False
+        assert (await client.get("/api/v1/auth/session", headers=headers)).status_code == 401
 
 
 def test_login_accepts_legacy_short_password():
@@ -56,8 +84,6 @@ async def test_profile_returns_activity_and_badges_for_authenticated_user():
                 "active_days": 3,
                 "activity_days": [today, today - timedelta(days=1), today - timedelta(days=3)],
             }
-
-    from analyst_api.state import state
 
     previous_db = state.db
     state.db = FakeProfileDatabase()

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -94,6 +94,12 @@ async def login(body: LoginRequest):
     if not user:
         raise HTTPException(401, "Invalid username or password")
     return {"access_token": create_token(user), "token_type": "bearer", "role": user.role}
+
+
+@router.get("/auth/session")
+async def get_session(response: Response, user: User = Depends(current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return {"username": user.username, "role": user.role}
 
 
 @router.get("/auth/profile")

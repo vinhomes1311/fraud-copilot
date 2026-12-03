@@ -1,4 +1,5 @@
-localStorage.removeItem("fraud_token");
+const SESSION_TOKEN_KEY = "fraud_token";
+const SESSION_VIEW_KEY = "fraud_view";
 const DEFAULT_SIMULATOR_TPS = 10;
 const MAX_SIMULATOR_TPS = 1000;
 const INTRO_DURATION_MS = 1450;
@@ -150,12 +151,15 @@ function renderDecisionSummary(decisions = {}) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(`/api/v1${path}`, { ...options, headers: { "Content-Type": "application/json", Authorization: `Bearer ${state.token}`, ...(options.headers || {}) } });
+  const token = state.token;
+  if (!token) throw new Error("Please sign in to continue.");
+  const response = await fetch(`/api/v1${path}`, { ...options, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(options.headers || {}) } });
+  if (state.token !== token) throw new Error("The session changed. Please retry.");
   if (response.status === 401) {
-    localStorage.removeItem("fraud_token");
-    state.token = null;
-    showLogin();
-    showToast("Your session has expired. Please sign in again.");
+    const message = "Your session has expired. Please sign in again.";
+    logout();
+    showToast(message);
+    throw new Error(message);
   }
   if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.detail || `Request failed (${response.status})`); }
   return response.status === 204 ? null : response.json();
@@ -185,7 +189,6 @@ function showApp() {
   app.classList.remove("app-entering");
   void app.offsetWidth;
   app.classList.add("app-entering");
-  animateCurrentView();
 }
 function animateCurrentView() {
   $("#app-view").classList.toggle("dashboard-theme", ["dashboard", "admin-monitoring"].includes(state.view));
@@ -1227,6 +1230,7 @@ async function loadClassifications() {
   }
 }
 function loadCurrentView() {
+  if (!state.token || !canOpenView(state.view)) return;
   if (state.view === "dashboard") return loadDashboard();
   if (state.view === "admin-monitoring") return loadAdminMonitoring(true);
   if (state.view === "accounts") return loadAccounts();
@@ -1249,12 +1253,16 @@ const VIEW_ROLES = {
   "login-history": ["admin"],
   "audit-log": ["admin"],
 };
+function canOpenView(view) {
+  return Object.hasOwn(VIEW_ROLES, view) && VIEW_ROLES[view].includes(state.user?.role)
+    && (view !== "fault-lab" || state.faultLabEnabled);
+}
 function setView(view) {
-  if (!VIEW_ROLES[view]?.includes(state.user?.role)) return;
-  if (view === "fault-lab" && !state.faultLabEnabled) return;
+  if (!canOpenView(view)) return;
   if (state.manualReviewPollTimer !== null) clearTimeout(state.manualReviewPollTimer);
   state.manualReviewPollTimer = null;
   state.view = view;
+  sessionStorage.setItem(SESSION_VIEW_KEY, view);
   const dashboard = view === "dashboard";
   const adminMonitoring = view === "admin-monitoring";
   const analytics = view === "analytics";
@@ -1835,7 +1843,7 @@ function applySimulatorState(simulator, broadcast = true) {
   if (broadcast) simulatorChannel?.postMessage({ type: "simulator-state", state: simulator });
 }
 simulatorChannel?.addEventListener("message", ({ data }) => {
-  if (data?.type === "simulator-state") applySimulatorState(data.state, false);
+  if (state.token && state.user && data?.type === "simulator-state") applySimulatorState(data.state, false);
 });
 function setSimulatorRunning(running) {
   state.simulatorRunning = running;
@@ -1857,8 +1865,9 @@ function readSimulatorTps() {
 async function openDetail(caseId, editDecision = false) {
   try {
     const item = await api(`/cases/${caseId}`); state.selected = item;
+    const caseHash = `#case/${encodeURIComponent(item.case_id)}`;
     if (!state.detailRouteActive && window.history?.pushState) {
-      window.history.pushState({ caseReviewDetail: true }, "", `#case/${encodeURIComponent(item.case_id)}`);
+      if (window.location.hash !== caseHash) window.history.pushState({ caseReviewDetail: true }, "", caseHash);
       state.detailRouteActive = true;
     }
     const transaction = Object.entries(item.transaction || {}).map(([key, value]) => `<div class="data-field"><small>${escapeHtml(titleCase(key))}</small><b>${escapeHtml(value)}</b></div>`).join("");
@@ -1966,8 +1975,62 @@ function closeDetail(useHistory = true) {
   $("#detail-panel").classList.remove("open");
   document.body?.classList?.remove("case-review-open");
   if (shouldGoBack) window.history.back();
+  else if (useHistory) clearCaseRoute();
+}
+function clearCaseRoute() {
+  if (!window.location?.hash.startsWith("#case/")) return;
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
 }
 
+function saveSessionToken(token) {
+  state.token = token;
+  sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+  localStorage.removeItem(SESSION_TOKEN_KEY);
+}
+
+async function enterWorkspace(user, savedView) {
+  const token = state.token;
+  state.user = user;
+  await loadFaultLabConfig();
+  if (state.token !== token || state.user !== user) return;
+  $("#retry-session").classList.add("hidden");
+  updateUser();
+  updateRoleNavigation();
+  showApp();
+  const defaultView = user.role === "admin" ? "admin-monitoring" : "dashboard";
+  setView(canOpenView(savedView) ? savedView : defaultView);
+  startDashboardPolling();
+  if (user.role === "admin") {
+    startSimulatorPolling();
+    void syncSimulatorState().catch((error) => showToast(error.message));
+  }
+}
+
+async function restoreSession() {
+  const token = sessionStorage.getItem(SESSION_TOKEN_KEY) || localStorage.getItem(SESSION_TOKEN_KEY);
+  if (!token) {
+    showIntro();
+    return;
+  }
+  saveSessionToken(token);
+  const retry = $("#retry-session");
+  retry.disabled = true;
+  try {
+    const user = await api("/auth/session", { cache: "no-store" });
+    await enterWorkspace(user, sessionStorage.getItem(SESSION_VIEW_KEY));
+    const caseRoute = /^#case\/(\d+)$/.exec(window.location.hash);
+    if (caseRoute && state.user === user && canOpenView("review")) void openDetail(caseRoute[1]);
+  } catch {
+    if (state.token !== token) return;
+    showLogin();
+    retry.classList.remove("hidden");
+    showToast("Could not reconnect. Try reconnecting or sign in again.");
+  } finally {
+    retry.disabled = false;
+  }
+}
+
+$("#retry-session").addEventListener("click", restoreSession);
 $("#google-login").addEventListener("click", () => { window.location.href = "/api/v1/auth/google"; });
 $("#forgot-password").addEventListener("click", async () => {
   const email = prompt("Enter your registered email:");
@@ -1980,23 +2043,9 @@ $("#login-form").addEventListener("submit", async (event) => {
     const result = await fetch("/api/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
     const body = await result.json();
     if (!result.ok) throw new Error(body.detail || "Authentication failed");
-    state.token = body.access_token;
-    localStorage.setItem("fraud_token", state.token);
-    state.user = { username: data.username.trim().toLowerCase(), role: body.role };
-    await loadFaultLabConfig();
-    showApp();
-    updateUser();
-    updateRoleNavigation();
-    setView(state.user.role === "admin" ? "admin-monitoring" : "dashboard");
-    startDashboardPolling();
-    if (state.user.role === "admin") {
-      try {
-        await syncSimulatorState();
-      } catch (error) {
-        showToast(error.message);
-      }
-      startSimulatorPolling();
-    }
+    saveSessionToken(body.access_token);
+    clearCaseRoute();
+    await enterWorkspace({ username: data.username.trim().toLowerCase(), role: body.role });
   } catch (error) {
     showToast(error.message);
   }
@@ -2068,9 +2117,9 @@ $("#profile-dialog").addEventListener("click", (event) => {
 function logout() {
   if (state.manualReviewPollTimer !== null) clearTimeout(state.manualReviewPollTimer);
   state.manualReviewPollTimer = null;
-  if (state.simulatorPollTimer !== null) clearInterval(state.simulatorPollTimer);
-  state.simulatorPollTimer = null;
-  localStorage.removeItem("fraud_token");
+  sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  sessionStorage.removeItem(SESSION_VIEW_KEY);
+  localStorage.removeItem(SESSION_TOKEN_KEY);
   state.token = null;
   state.user = null;
   state.faultLabEnabled = false;
@@ -2082,6 +2131,9 @@ function logout() {
   $("#manual-review-nav-count").classList.add("hidden");
   $("#fault-lab-nav").classList.add("hidden");
   $("#fault-injection-controls").classList.add("hidden");
+  $("#retry-session").classList.add("hidden");
+  closeDetail(false);
+  clearCaseRoute();
   showLogin();
 }
 $("#logout-button").addEventListener("click", logout);
@@ -2263,4 +2315,4 @@ $("#export-classifications").addEventListener("click", () => {
   ]);
   downloadCsv("manual-classifications.csv", columns, rows);
 });
-showIntro();
+void restoreSession();
