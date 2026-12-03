@@ -12,8 +12,6 @@ benchmark_results/
 docs/
 reports/
 report/
-notebooks/
-hf-space/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

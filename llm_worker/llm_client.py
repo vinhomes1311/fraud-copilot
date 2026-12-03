@@ -1,4 +1,4 @@
-"""LLM Module. >>> HÀM GIẢ <<<  Thay StubLLMClient bằng client gọi API/local LLM thật (giữ nguyên interface)."""
+"""Brief generation contract and provider selection."""
 from __future__ import annotations
 
 import asyncio
@@ -58,12 +58,13 @@ class StubLLMClient:
 
 
 def get_llm_client(*, playbook=None, http=None) -> LLMClient:
-    if get_settings().llm_provider == "stub":
+    provider = get_settings().llm_provider
+    if provider == "stub":
         return StubLLMClient()
-    if get_settings().llm_provider == "api":
+    if provider == "api":
         from .api_client import APIClient
         return APIClient(playbook=playbook, http=http)
-    if get_settings().llm_provider == "ollama":
+    if provider == "ollama":
         from .local_integration import OllamaClient
         return OllamaClient(playbook=playbook, http=http)
     raise NotImplementedError("Chưa cấu hình LLM thật: thêm client mới vào llm_client.py")

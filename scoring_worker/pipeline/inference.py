@@ -30,9 +30,17 @@ def warm_up() -> str:
 def predict(features: dict[str, float | str | None]) -> ScoringOutput:
     artifact = _artifact()
     frame = pd.DataFrame([features]).reindex(columns=artifact["feature_columns"])
-    raw_probability = float(artifact["pipeline"].predict_proba(frame)[0, 1])
+    pipeline = artifact["pipeline"]
+    steps = pipeline.named_steps
+    transformed = None
+    if tuple(steps) == ("preprocessor", "model"):
+        transformed = steps["preprocessor"].transform(frame)
+        raw_scores = steps["model"].predict_proba(transformed)
+    else:
+        raw_scores = pipeline.predict_proba(frame)
+    raw_probability = float(raw_scores[0, 1])
     calibrated_probability = float(artifact["calibrator"].transform([raw_probability])[0])
-    factors = explain_prediction(artifact, frame, features)
+    factors = explain_prediction(artifact, frame, features, transformed=transformed)
     explanations = [Explanation(**factor) for factor in factors] or [
         Explanation(feature="model_probability", value=calibrated_probability,
                     contribution=calibrated_probability)

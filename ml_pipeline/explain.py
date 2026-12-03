@@ -85,18 +85,19 @@ def explain_prediction(
     frame: pd.DataFrame,
     features: dict[str, Any],
     top_k: int = DEFAULT_TOP_K,
+    *,
+    transformed: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Return the ``top_k`` factors ranked by absolute contribution."""
-    grouped, bias = feature_contributions(artifact, frame)
-    if not grouped:
+    grouped, bias = feature_contributions(artifact, frame, transformed=transformed)
+    ranked = sorted(grouped.items(), key=lambda item: abs(item[1]), reverse=True)[:top_k]
+    if not ranked:
         return []
     margin = bias + sum(grouped.values())
     total = sum(abs(value) for value in grouped.values()) or 1.0
-    calibrator = artifact["calibrator"]
-    ranked = sorted(grouped.items(), key=lambda item: abs(item[1]), reverse=True)[:top_k]
+    probabilities = artifact["calibrator"].transform(sigmoid([margin - value for _, value in ranked]))
     factors = []
-    for name, contribution in ranked:
-        probability_without = float(calibrator.transform([float(sigmoid(margin - contribution))])[0])
+    for (name, contribution), probability_without in zip(ranked, probabilities, strict=True):
         factors.append(
             {
                 "feature": name,
@@ -106,23 +107,27 @@ def explain_prediction(
                 "display_value": display_value(name, features.get(name)),
                 "reason": describe_feature(name, features),
                 "share_pct": round(abs(contribution) / total * 100, 1),
-                "probability_without": probability_without,
+                "probability_without": float(probability_without),
             }
         )
     return factors
 
 
-def feature_contributions(artifact: dict[str, Any], frame: pd.DataFrame) -> tuple[dict[str, float], float]:
+def feature_contributions(
+    artifact: dict[str, Any], frame: pd.DataFrame, *, transformed: Any | None = None,
+) -> tuple[dict[str, float], float]:
     """TreeSHAP log-odds per original column (one-hot columns summed back)."""
     estimator = artifact["pipeline"].named_steps["model"]
     preprocessor = artifact["pipeline"].named_steps["preprocessor"]
     names = preprocessor.get_feature_names_out()
+    if transformed is None:
+        transformed = preprocessor.transform(frame)
     # predict_proba stops at the early-stopping best iteration; SHAP must use
     # the same trees or contributions will not add up to the served score.
     best_iteration = getattr(estimator, "best_iteration", None)
     iteration_range = (0, int(best_iteration) + 1) if best_iteration is not None else (0, 0)
     contributions = estimator.get_booster().predict(
-        xgb.DMatrix(preprocessor.transform(frame), nthread=estimator.n_jobs),
+        xgb.DMatrix(transformed, nthread=estimator.n_jobs),
         pred_contribs=True, iteration_range=iteration_range,
     )[0]
     grouped: dict[str, float] = {}

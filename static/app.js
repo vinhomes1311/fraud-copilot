@@ -34,7 +34,6 @@ const state = {
   total: 0,
   testOffset: initialTestOffset,
   simulatorRunning: false,
-  simulatorEverStarted: false,
   simulatorTps: initialSimulatorTps,
   simulatorTpsInputDirty: false,
   simulatorVersion: 0,
@@ -55,7 +54,6 @@ const state = {
     pipelineLoading: false,
     queueLoadedAt: 0,
     queueLoading: false,
-    serviceLoadedAt: 0,
     mlOperationsLoadedAt: 0,
     drift: { loadedAt: 0, loading: false },
     performance: { loadedAt: 0, loading: false },
@@ -1007,8 +1005,6 @@ async function loadServiceHealth() {
     });
     $("#dashboard-service-health").innerHTML =
       `<p class="dashboard-empty">Service health could not be loaded: ${escapeHtml(error.message)}</p>`;
-  } finally {
-    state.monitoring.serviceLoadedAt = Date.now();
   }
 }
 async function loadAdminPipeline(force = false) {
@@ -1229,10 +1225,10 @@ async function loadClassifications() {
     showToast(error.message);
   }
 }
-function loadCurrentView() {
+function loadCurrentView({ forceMonitoring = true } = {}) {
   if (!state.token || !canOpenView(state.view)) return;
   if (state.view === "dashboard") return loadDashboard();
-  if (state.view === "admin-monitoring") return loadAdminMonitoring(true);
+  if (state.view === "admin-monitoring") return loadAdminMonitoring(forceMonitoring);
   if (state.view === "accounts") return loadAccounts();
   if (state.view === "login-history") return loadLoginHistory();
   if (state.view === "audit-log") return loadAuditLog();
@@ -1787,10 +1783,10 @@ async function syncSimulatorState() {
 function applySimulatorState(simulator, broadcast = true) {
   if (simulator.version < state.simulatorVersion) return;
   const previousOffset = state.testOffset;
+  const previousTps = state.simulatorTps;
   const wasRunning = state.simulatorRunning;
   state.testOffset = simulator.offset;
   state.simulatorTps = simulator.tps;
-  state.simulatorEverStarted = simulator.ever_started;
   state.simulatorVersion = simulator.version;
   state.simulatorRunning = simulator.running;
   state.simulatorError = simulator.error;
@@ -1822,12 +1818,13 @@ function applySimulatorState(simulator, broadcast = true) {
   }
   const cutoff = sampledAt - SIMULATOR_CHART_WINDOW_SECONDS * 1000;
   state.simulatorHistory = state.simulatorHistory.filter((point) => point.timestamp >= cutoff);
-  if (["dashboard", "admin-monitoring"].includes(state.view)) renderSimulatorChart();
+  if (state.view === "admin-monitoring") renderSimulatorChart();
   $("#simulator-actual-tps").textContent = simulator.history_loading && simulator.running && !simulator.offset
     ? "Loading 7 days of card history before the replay…"
     : `New cases (5-sec avg): ${Number(simulator.open_cases_per_second || 0).toLocaleString("en-US", { maximumFractionDigits: 1 })} / sec`;
-  localStorage.setItem("fraud_test_offset", String(state.testOffset));
-  localStorage.setItem("fraud_simulator_tps", String(state.simulatorTps));
+  const offsetChanged = state.testOffset !== previousOffset;
+  if (offsetChanged) localStorage.setItem("fraud_test_offset", String(state.testOffset));
+  if (state.simulatorTps !== previousTps) localStorage.setItem("fraud_simulator_tps", String(state.simulatorTps));
   if (!state.simulatorTpsInputDirty) $("#simulator-tps").value = String(state.simulatorTps);
   if (wasRunning !== state.simulatorRunning) setSimulatorRunning(state.simulatorRunning);
   const simulatorError = $("#simulator-error");
@@ -1836,9 +1833,9 @@ function applySimulatorState(simulator, broadcast = true) {
   if (state.simulatorError && state.simulatorError !== state.simulatorSyncError) {
     state.simulatorSyncError = state.simulatorError;
   }
-  if (state.testOffset !== previousOffset && Date.now() - state.lastSimulatorViewRefresh >= 3000) {
-    state.lastSimulatorViewRefresh = Date.now();
-    void loadCurrentView();
+  if (offsetChanged && sampledAt - state.lastSimulatorViewRefresh >= 3000) {
+    state.lastSimulatorViewRefresh = sampledAt;
+    void loadCurrentView({ forceMonitoring: false });
   }
   if (broadcast) simulatorChannel?.postMessage({ type: "simulator-state", state: simulator });
 }
@@ -2138,13 +2135,6 @@ function logout() {
 }
 $("#logout-button").addEventListener("click", logout);
 $("#profile-logout-button").addEventListener("click", logout);
-const simulatorControls = $("#admin-simulator-controls");
-[
-  $("#simulator-tps").closest(".simulator-rate"),
-  $("#load-test-batch"),
-  $("#reset-demo-data"),
-  $("#simulator-error"),
-].forEach((element) => simulatorControls.appendChild(element));
 $("#simulator-tps").value = String(state.simulatorTps);
 $("#simulator-tps").addEventListener("input", () => { state.simulatorTpsInputDirty = true; });
 $("#simulator-tps").addEventListener("change", async () => {
