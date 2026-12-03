@@ -111,6 +111,13 @@ class ResolveRequest(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+class BriefFeedbackRequest(BaseModel):
+    generation_id: str = Field(min_length=1, max_length=128)
+    helpful: bool
+    issue_category: Literal["INACCURATE", "MISSING_CONTEXT", "UNCLEAR", "OTHER"] | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
 class ManualCaseRequest(BaseModel):
     txn_id: str = Field(min_length=1)
     risk_level: RiskLevel = RiskLevel.MEDIUM
@@ -672,18 +679,61 @@ async def get_case(case_id: int, user: User = Depends(any_reviewer)):
                   s.status AS scoring_status, s.validation_errors,
                   s.raw_model_score, s.calibrated_prob, s.model_version, s.threshold_config_version,
                   s.features, s.explanations,
-                  b.status AS brief_status, b.brief, b.citations, b.attempts AS brief_attempts, b.last_error,
-                  b.model_name AS brief_model, b.prompt_version, b.playbook_version
+                  b.status AS brief_status, b.generation_id, b.brief, b.citations,
+                  b.attempts AS brief_attempts, b.last_error,
+                  b.model_name AS brief_model, b.prompt_version, b.playbook_version,
+                  bf.helpful AS feedback_helpful, bf.issue_category AS feedback_issue_category,
+                  bf.note AS feedback_note
            FROM numbered_cases c
            JOIN transactions t ON t.txn_id = c.txn_id
            JOIN scoring_results s ON s.txn_id = c.txn_id
            LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE c.case_id = $1""", case_id)
+           LEFT JOIN brief_feedback bf
+             ON bf.case_id = c.case_id AND bf.generation_id = b.generation_id AND bf.reviewer = $2
+           WHERE c.case_id = $1""", case_id, user.username)
     if row is None:
         raise HTTPException(404, "Không tìm thấy case")
     actions = await state.db.rfetch(
         "SELECT actor, role, action, note, created_at FROM case_actions WHERE case_id=$1 ORDER BY id", case_id)
     return {**dict(row), "actions": [dict(a) for a in actions]}
+
+
+@router.post("/{case_id}/brief-feedback")
+async def submit_brief_feedback(
+    case_id: int,
+    body: BriefFeedbackRequest,
+    user: User = Depends(any_reviewer),
+):
+    note = body.note.strip() if body.note else None
+    if body.helpful and (body.issue_category is not None or note is not None):
+        raise HTTPException(422, "Phản hồi hữu ích không cần phân loại hoặc ghi chú")
+    if not body.helpful and body.issue_category is None:
+        raise HTTPException(422, "Hãy chọn lý do brief chưa hữu ích")
+
+    async with state.db.write_tx() as conn:
+        current = await conn.fetchrow(
+            """SELECT b.status, b.generation_id
+               FROM cases c LEFT JOIN case_briefs b ON b.case_id = c.case_id
+               WHERE c.case_id = $1""",
+            case_id,
+        )
+        if current is None:
+            raise HTTPException(404, "Không tìm thấy case")
+        if current["status"] != "READY" or current["generation_id"] != body.generation_id:
+            raise HTTPException(409, "Brief đã thay đổi hoặc chưa sẵn sàng; hãy tải lại case")
+        await conn.execute(
+            """INSERT INTO brief_feedback
+                 (case_id, generation_id, reviewer, helpful, issue_category, note)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (case_id, generation_id, reviewer) DO UPDATE SET
+                 helpful = EXCLUDED.helpful,
+                 issue_category = EXCLUDED.issue_category,
+                 note = EXCLUDED.note,
+                 updated_at = now()""",
+            case_id, body.generation_id, user.username, body.helpful,
+            body.issue_category, note,
+        )
+    return {"case_id": case_id, "generation_id": body.generation_id, "helpful": body.helpful}
 
 
 @router.post("/manual", status_code=201)

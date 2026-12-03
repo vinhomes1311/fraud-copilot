@@ -298,6 +298,44 @@ function renderBrief(brief, riskLevel) {
     + (checklist ? `<ol class="investigation-checklist">${checklist}</ol>` : `<p>No case brief available.</p>`)
     + (supportingFacts ? `<details class="brief-supporting-facts"><summary>Supporting case facts</summary><ul>${supportingFacts}</ul></details>` : "");
 }
+function renderBriefFeedback(item) {
+  if (item.brief_status !== "READY" || !item.generation_id) return "";
+  const helpful = item.feedback_helpful;
+  const issueLabels = {
+    INACCURATE: "Inaccurate",
+    MISSING_CONTEXT: "Missing context",
+    UNCLEAR: "Unclear",
+    OTHER: "Other",
+  };
+  const savedMessage = helpful === true ? "Thanks — feedback saved."
+    : helpful === false
+      ? `Feedback saved${issueLabels[item.feedback_issue_category] ? ` · ${issueLabels[item.feedback_issue_category]}` : ""}.`
+      : "";
+  return `<section class="brief-feedback" data-generation-id="${escapeHtml(item.generation_id)}">
+    <div class="brief-feedback-prompt"><span>Was this brief useful?</span>
+      <div class="brief-feedback-actions">
+        <button type="button" data-brief-vote="true" aria-pressed="${helpful === true}">Yes</button>
+        <button type="button" data-brief-vote="false" aria-pressed="${helpful === false}">Not quite</button>
+      </div>
+    </div>
+    <form class="brief-feedback-form" hidden>
+      <label>What needs improvement?
+        <select name="issue_category" required>
+          <option value="">Choose one</option>
+          <option value="INACCURATE">Inaccurate</option>
+          <option value="MISSING_CONTEXT">Missing context</option>
+          <option value="UNCLEAR">Unclear</option>
+          <option value="OTHER">Other</option>
+        </select>
+      </label>
+      <label>Note <span>(optional)</span>
+        <textarea name="note" maxlength="500" rows="2" placeholder="What was wrong or missing?"></textarea>
+      </label>
+      <button class="brief-feedback-submit" type="submit">Send feedback</button>
+    </form>
+    <p class="brief-feedback-status" role="status" aria-live="polite">${escapeHtml(savedMessage)}</p>
+  </section>`;
+}
 function renderEvidence(item) {
   if (!item.brief_status) return `<span class="evidence muted-label">No brief</span>`;
   const label = item.brief_status === "READY" ? "Brief ready" : titleCase(item.brief_status);
@@ -1296,7 +1334,7 @@ async function openDetail(caseId, editDecision = false) {
         <div class="case-review-left">
           <section class="case-evidence-card">${window.RiskReview.renderOverview(item)}
             ${validationSection}
-            <section class="detail-section investigation-section"><h4>Investigation checklist</h4><div class="brief">${renderBrief(item.brief, item.risk_level)}</div></section>
+            <section class="detail-section investigation-section"><h4>Investigation checklist</h4><div class="brief">${renderBrief(item.brief, item.risk_level)}</div>${renderBriefFeedback(item)}</section>
             ${window.RiskReview.renderTechnicalDetails(item)}
             <details class="transaction-details"><summary>Transaction details</summary><div class="data-grid">${transaction}</div></details>
           </section>
@@ -1321,6 +1359,62 @@ async function openDetail(caseId, editDecision = false) {
         showToast("Could not copy. The full ID is available in Model details.");
       }
     });
+    const feedbackSection = $("#detail-content .brief-feedback");
+    if (feedbackSection) {
+      const feedbackForm = feedbackSection.querySelector(".brief-feedback-form");
+      const feedbackStatus = feedbackSection.querySelector(".brief-feedback-status");
+      const voteButtons = [...feedbackSection.querySelectorAll("[data-brief-vote]")];
+      const saveFeedback = async (helpful, issueCategory = null, note = null) => {
+        voteButtons.forEach((button) => { button.disabled = true; });
+        feedbackForm.querySelectorAll("button, select, textarea").forEach((control) => { control.disabled = true; });
+        feedbackStatus.textContent = "";
+        try {
+          await api(`/cases/${item.case_id}/brief-feedback`, {
+            method: "POST",
+            body: JSON.stringify({
+              generation_id: feedbackSection.dataset.generationId,
+              helpful,
+              issue_category: issueCategory,
+              note,
+            }),
+          });
+          voteButtons.forEach((button) => {
+            button.setAttribute("aria-pressed", String(button.dataset.briefVote === String(helpful)));
+          });
+          feedbackForm.hidden = true;
+          feedbackStatus.textContent = helpful
+            ? "Thanks — feedback saved."
+            : `Feedback saved${issueCategory ? ` · ${issueCategory.replaceAll("_", " ").toLowerCase()}` : ""}.`;
+        } catch (error) {
+          feedbackStatus.textContent = error.message;
+        } finally {
+          voteButtons.forEach((button) => { button.disabled = false; });
+          feedbackForm.querySelectorAll("button, select, textarea").forEach((control) => { control.disabled = false; });
+        }
+      };
+      voteButtons.forEach((button) => button.addEventListener("click", () => {
+        if (button.dataset.briefVote === "true") {
+          void saveFeedback(true);
+          return;
+        }
+        feedbackStatus.textContent = "";
+        feedbackForm.hidden = false;
+        feedbackForm.elements.issue_category.value = item.feedback_helpful === false
+          ? item.feedback_issue_category || "" : "";
+        feedbackForm.elements.note.value = item.feedback_helpful === false
+          ? item.feedback_note || "" : "";
+        feedbackForm.elements.issue_category.focus();
+      }));
+      feedbackForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const category = feedbackForm.elements.issue_category.value;
+        if (!category) {
+          feedbackForm.elements.issue_category.reportValidity();
+          return;
+        }
+        void saveFeedback(false, category, feedbackForm.elements.note.value.trim() || null);
+      });
+    }
     $("#detail-panel").classList.add("open");
     document.body?.classList?.add("case-review-open");
     $("#detail-panel").scrollTop = 0;

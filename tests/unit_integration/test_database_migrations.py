@@ -37,9 +37,10 @@ async def test_migration_chain_is_ordered_and_idempotent():
         await admin.execute("ALTER TABLE transactions DROP COLUMN IF EXISTS data_version")
         await admin.execute("ALTER TABLE case_briefs DROP COLUMN IF EXISTS playbook_version")
         await admin.execute("DROP INDEX IF EXISTS idx_scoring_scored_at")
+        await admin.execute("DROP TABLE IF EXISTS brief_feedback")
 
         migrations = sorted((ROOT / "db/migrations").glob("*.sql"))
-        assert [p.name[:3] for p in migrations] == ["001", "002", "003", "004"]
+        assert [p.name[:3] for p in migrations] == ["001", "002", "003", "004", "005"]
         for path in migrations:
             await admin.execute(path.read_text(encoding="utf-8"))
         for path in migrations:
@@ -57,6 +58,7 @@ async def test_migration_chain_is_ordered_and_idempotent():
         assert "case_briefs.generation_id" in columns
         assert "transactions.data_version" in columns
         assert "case_briefs.playbook_version" in columns
+        assert "brief_feedback.note" in columns
 
         threshold = await admin.fetchrow(
             "SELECT low_max, high_min FROM threshold_configs WHERE active"

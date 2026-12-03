@@ -74,11 +74,27 @@ async def lifespan(app: FastAPI):
                ON CONFLICT (username) DO UPDATE SET email=EXCLUDED.email, email_verified=true""",
             username, f"{username}@demo.local", display_name, hash_password(password), role)
 
-    # Traceability columns (FR-08) and monitoring index; same as db/migrations/004.
+    # Keep traceability and brief feedback schema compatible with existing databases.
     for statement in (
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS data_version TEXT",
         "ALTER TABLE case_briefs ADD COLUMN IF NOT EXISTS playbook_version TEXT",
         "CREATE INDEX IF NOT EXISTS idx_scoring_scored_at ON scoring_results (scored_at DESC)",
+        """CREATE TABLE IF NOT EXISTS brief_feedback (
+             id BIGSERIAL PRIMARY KEY,
+             case_id BIGINT NOT NULL REFERENCES cases(case_id) ON DELETE CASCADE,
+             generation_id TEXT NOT NULL,
+             reviewer TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+             helpful BOOLEAN NOT NULL,
+             issue_category TEXT CHECK (issue_category IN ('INACCURATE', 'MISSING_CONTEXT', 'UNCLEAR', 'OTHER')),
+             note TEXT CHECK (char_length(note) <= 500),
+             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+             updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+             UNIQUE (case_id, generation_id, reviewer),
+             CHECK (
+               (helpful AND issue_category IS NULL AND note IS NULL)
+               OR (NOT helpful AND issue_category IS NOT NULL)
+             )
+           )""",
     ):
         await state.db.wexec(statement)
 
