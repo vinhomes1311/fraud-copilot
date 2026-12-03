@@ -43,12 +43,19 @@ const state = {
   simulatorPolling: false,
   simulatorHistory: [],
   lastSimulatorViewRefresh: 0,
-  authMode: "login",
   faultLabEnabled: false,
   faultLabResult: null,
   faultLabError: "",
   faultLabPreviewTxnId: null,
   monitoring: {
+    adminLoadedAt: 0,
+    adminLoading: false,
+    pipelineLoadedAt: 0,
+    pipelineLoading: false,
+    queueLoadedAt: 0,
+    queueLoading: false,
+    serviceLoadedAt: 0,
+    mlOperationsLoadedAt: 0,
     drift: { loadedAt: 0, loading: false },
     performance: { loadedAt: 0, loading: false },
   },
@@ -164,8 +171,8 @@ async function loadFaultLabConfig() {
     state.faultLabEnabled = false;
     showToast(`Could not load Fault Lab configuration: ${error.message}`);
   }
-  $("#fault-lab-nav").classList.toggle("hidden", !state.faultLabEnabled);
-  const canInject = Boolean(state.user);
+  const canInject = state.user?.role === "admin";
+  $("#fault-lab-nav").classList.toggle("hidden", !state.faultLabEnabled || !canInject);
   $("#fault-injection-controls").classList.toggle("hidden", !canInject);
   if (state.faultLabEnabled && canInject) await loadFaultInjectionConfig();
 }
@@ -181,18 +188,22 @@ function showApp() {
   animateCurrentView();
 }
 function animateCurrentView() {
-  $("#app-view").classList.toggle("dashboard-theme", state.view === "dashboard");
+  $("#app-view").classList.toggle("dashboard-theme", ["dashboard", "admin-monitoring"].includes(state.view));
   if (revealObserver) {
     revealObserver.disconnect();
     revealObserver = null;
   }
   const views = {
     dashboard: ["#dashboard-content", ".dashboard-intro, .dashboard-kpi, .dashboard-panel"],
+    "admin-monitoring": ["#admin-monitoring-content", ".section-heading, .dashboard-panel"],
     review: ["#review-content", "#review-kpi-grid > .kpi-card, .section-heading, .queue-card"],
     analytics: ["#review-content", "#analytics-kpi-grid > .kpi-card, .section-heading, .queue-card, .decision-summary-card"],
     classifications: ["#classifications-content", ".section-heading, .queue-card"],
     "manual-review": ["#manual-review-content", ".section-heading"],
     "fault-lab": ["#fault-lab-content", ".section-heading, .queue-card"],
+    accounts: ["#accounts-content", ".section-heading, .queue-card"],
+    "login-history": ["#login-history-content", ".section-heading, .queue-card"],
+    "audit-log": ["#audit-log-content", ".section-heading, .queue-card"],
   };
   const [selector, revealSelector] = views[state.view];
   const section = $(selector);
@@ -247,10 +258,12 @@ function startDashboardPolling() {
   if (state.dashboardPollTimer !== null) return;
   state.dashboardPollTimer = setInterval(() => {
     if (state.token && state.view === "dashboard") void loadDashboard();
+    if (state.token && state.view === "admin-monitoring") void loadAdminMonitoring();
   }, 10000);
 }
 function startSimulatorPolling() {
   if (state.simulatorPollTimer !== null) return;
+  if (state.user?.role !== "admin") return;
   state.simulatorPollTimer = setInterval(() => {
     void syncSimulatorState().catch((error) => {
       if (state.simulatorSyncError !== error.message) showToast(error.message);
@@ -660,15 +673,18 @@ function renderMlOperationsChart(metrics) {
   }).join("");
   host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="P95 inference latency and throughput over the last ${Number(metrics.window_minutes) || 60} minutes"><text class="chart-axis-title chart-latency" x="${left}" y="12">Latency (ms)</text><text class="chart-axis-title chart-throughput" x="${right}" y="12" text-anchor="end">Requests / sec</text>${grid}<path class="chart-line chart-latency" d="${latency.length ? makePath(latency, maxLatency) : ""}"></path><path class="chart-line chart-throughput" d="${throughput.length ? makePath(throughput, maxThroughput) : ""}"></path>${timeLabels}<g transform="translate(255 ${height - 8})"><circle class="chart-latency" r="4"></circle><text class="chart-legend" x="9" y="4">P95 inference latency</text><circle class="chart-throughput" cx="178" r="4"></circle><text class="chart-legend" x="187" y="4">Throughput</text></g></svg>`;
 }
-async function loadMlOperations() {
+async function loadMlOperations(force = false) {
+  if (!force && Date.now() - state.monitoring.mlOperationsLoadedAt < MONITORING_REFRESH_MS) return;
   try {
     const metrics = await api("/cases/analytics/ml-operations?window_minutes=60");
-    if (state.view === "dashboard") renderMlOperationsChart(metrics);
+    if (state.view === "admin-monitoring") renderMlOperationsChart(metrics);
   } catch (error) {
-    if (state.view === "dashboard") {
+    if (state.view === "admin-monitoring") {
       $("#dashboard-ml-operations-chart").innerHTML = `<p class="chart-empty">Unable to load model metrics: ${escapeHtml(error.message)}</p>`;
       showToast(error.message);
     }
+  } finally {
+    state.monitoring.mlOperationsLoadedAt = Date.now();
   }
 }
 const MONITORING_REFRESH_MS = 60000;
@@ -734,9 +750,9 @@ async function loadMonitoringPanel(name, render, errorLabel, force) {
   panel.loading = true;
   try {
     const report = await api(`/monitoring/${name}`);
-    if (state.view === "dashboard") render(report);
+    if (state.view === "admin-monitoring") render(report);
   } catch (error) {
-    if (state.view === "dashboard") {
+    if (state.view === "admin-monitoring") {
       const badge = $(`#dashboard-${name}-status`);
       badge.className = "drift-status drift-insufficient_data";
       badge.textContent = "Unavailable";
@@ -819,24 +835,15 @@ function renderDashboard(data) {
   $("#dashboard-high").textContent = formatter.format(high);
   $("#dashboard-high-subtitle").textContent = `${formatter.format(Number(summary.high_open_last_hour) || 0)} new cases in the last 60 minutes`;
   $("#dashboard-medium").textContent = formatter.format(medium);
-  $("#dashboard-medium-subtitle").textContent = `${formatter.format(Number(summary.unscored_total) || 0)} unscored transactions`;
+  $("#dashboard-medium-subtitle").textContent = "Open medium-risk cases awaiting review";
   $("#dashboard-review-rate").textContent = total
     ? `${((high + medium) / total * 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`
-    : "—";
-  const latency = Number(summary.latency_p95_ms);
-  $("#dashboard-latency").textContent = total && Number.isFinite(latency)
-    ? `${latency.toLocaleString("en-US", { maximumFractionDigits: 0 })} ms`
     : "—";
   const reviewCount = Number(summary.open_count ?? high + medium) || 0;
   const navCount = $("#review-nav-count");
   navCount.textContent = formatter.format(reviewCount);
   navCount.classList.toggle("hidden", reviewCount === 0);
-  renderSimulatorChart();
   renderDecisionBreakdown(data.decision_breakdown || []);
-  renderSignalHealth(data.signal_health || {});
-  void loadMlOperations();
-  void loadDrift(!$("#dashboard-drift .drift-summary"));
-  void loadPerformance(!$("#dashboard-performance .drift-summary"));
 
   const cases = data.recent_cases || [];
   $("#dashboard-recent-cases").innerHTML = cases.length
@@ -862,6 +869,115 @@ function renderDashboard(data) {
   );
   $("#dashboard-updated").textContent = `Updated at ${new Date().toLocaleTimeString("en-US")} · Refreshes every 10 seconds`;
 }
+const SERVICE_STATUS_LABELS = {
+  healthy: "Operational",
+  degraded: "Degraded",
+  unhealthy: "Unavailable",
+  unknown: "Unknown",
+};
+function renderServiceHealth(data) {
+  const status = SERVICE_STATUS_LABELS[data.status] ? data.status : "unknown";
+  const badge = $("#dashboard-service-health-status");
+  badge.className = `service-health-badge service-health-${status}`;
+  badge.textContent = status === "healthy" ? "All systems operational"
+    : status === "degraded" ? "Service issues detected"
+      : status === "unhealthy" ? "Services unavailable" : "Status unknown";
+  $("#dashboard-service-health").innerHTML = (data.services || []).map((service) => {
+    const serviceStatus = SERVICE_STATUS_LABELS[service.status] ? service.status : "unknown";
+    const instances = Number.isFinite(Number(service.instances_total))
+      ? `${Number(service.instances_up) || 0}/${Number(service.instances_total)} instances`
+      : "";
+    return `<article class="service-health-item service-health-${serviceStatus}">
+      <span class="service-health-dot" aria-hidden="true"></span>
+      <div><b>${escapeHtml(service.label || service.name || "Service")}</b>
+        <small>${SERVICE_STATUS_LABELS[serviceStatus]}${instances ? ` · ${instances}` : ""}</small>
+      </div>
+    </article>`;
+  }).join("") || `<p class="dashboard-empty">No service health data is available.</p>`;
+  $("#dashboard-service-health-updated").textContent = data.checked_at
+    ? `Checked at ${new Date(data.checked_at).toLocaleTimeString()}`
+    : "";
+  const systemStatus = $(".system-status");
+  if (systemStatus) {
+    const labels = {
+      healthy: "All systems operational",
+      degraded: "System issues detected",
+      unhealthy: "Services unavailable",
+      unknown: "System status unknown",
+    };
+    systemStatus.querySelector("b").textContent = labels[status];
+    systemStatus.querySelector("small").textContent = data.checked_at
+      ? `Updated ${new Date(data.checked_at).toLocaleTimeString()}`
+      : "Open System Monitoring";
+  }
+}
+async function loadServiceHealth() {
+  try {
+    const data = await api("/monitoring/services");
+    renderServiceHealth(data);
+  } catch (error) {
+    renderServiceHealth({
+      status: "unknown",
+      services: [],
+    });
+    $("#dashboard-service-health").innerHTML =
+      `<p class="dashboard-empty">Service health could not be loaded: ${escapeHtml(error.message)}</p>`;
+  } finally {
+    state.monitoring.serviceLoadedAt = Date.now();
+  }
+}
+async function loadAdminPipeline(force = false) {
+  const panel = state.monitoring;
+  if (panel.pipelineLoading || (!force && Date.now() - panel.pipelineLoadedAt < MONITORING_REFRESH_MS)) return;
+  panel.pipelineLoading = true;
+  try {
+    renderSignalHealth(await api("/monitoring/pipeline"));
+  } catch (error) {
+    $("#dashboard-signal-health").innerHTML =
+      `<p class="dashboard-empty">Pipeline monitoring unavailable: ${escapeHtml(error.message)}</p>`;
+    showToast(error.message);
+  } finally {
+    panel.pipelineLoadedAt = Date.now();
+    panel.pipelineLoading = false;
+  }
+}
+async function loadAdminQueues(force = false) {
+  const panel = state.monitoring;
+  if (panel.queueLoading || (!force && Date.now() - panel.queueLoadedAt < 30000)) return;
+  panel.queueLoading = true;
+  try {
+    const queues = await api("/admin/queues");
+    $("#admin-queue-ml").textContent = Number(queues.ml_jobs || 0).toLocaleString("en-US");
+    $("#admin-queue-llm").textContent = Number(queues.llm_jobs || 0).toLocaleString("en-US");
+    $("#admin-queue-events").textContent = Number(queues.case_events || 0).toLocaleString("en-US");
+  } catch (error) {
+    $("#admin-queue-ml").textContent = "Unavailable";
+    $("#admin-queue-llm").textContent = "Unavailable";
+    $("#admin-queue-events").textContent = "Unavailable";
+    showToast(error.message);
+  } finally {
+    panel.queueLoadedAt = Date.now();
+    panel.queueLoading = false;
+  }
+}
+async function loadAdminMonitoring(force = false) {
+  const panel = state.monitoring;
+  if (panel.adminLoading || (!force && Date.now() - panel.adminLoadedAt < 30000)) return;
+  panel.adminLoading = true;
+  try {
+    await Promise.all([
+      loadServiceHealth(),
+      loadAdminPipeline(force),
+      loadAdminQueues(force),
+      loadMlOperations(force),
+      loadDrift(force),
+      loadPerformance(force),
+    ]);
+  } finally {
+    panel.adminLoadedAt = Date.now();
+    panel.adminLoading = false;
+  }
+}
 async function loadDashboard() {
   if (state.dashboardLoading) {
     state.dashboardRefreshPending = true;
@@ -874,7 +990,6 @@ async function loadDashboard() {
   } catch (error) {
     if (state.view === "dashboard") {
       $("#dashboard-decision-breakdown").innerHTML = `<p class="dashboard-empty">Unable to load overview data: ${escapeHtml(error.message)}</p>`;
-      $("#dashboard-signal-health").innerHTML = `<p class="dashboard-empty">Unable to load pipeline insights: ${escapeHtml(error.message)}</p>`;
       showToast(error.message);
     }
   } finally {
@@ -1027,37 +1142,80 @@ async function loadClassifications() {
 }
 function loadCurrentView() {
   if (state.view === "dashboard") return loadDashboard();
+  if (state.view === "admin-monitoring") return loadAdminMonitoring(true);
+  if (state.view === "accounts") return loadAccounts();
+  if (state.view === "login-history") return loadLoginHistory();
+  if (state.view === "audit-log") return loadAuditLog();
   if (state.view === "classifications") return loadClassifications();
   if (state.view === "manual-review") return loadManualReview();
   if (state.view === "fault-lab") return renderFaultLabResult();
   return loadCases();
 }
+const VIEW_ROLES = {
+  dashboard: ["analyst", "risk_lead"],
+  review: ["analyst", "risk_lead"],
+  analytics: ["risk_lead"],
+  classifications: ["analyst", "risk_lead"],
+  "manual-review": ["analyst"],
+  "fault-lab": ["admin"],
+  "admin-monitoring": ["admin"],
+  accounts: ["admin"],
+  "login-history": ["admin"],
+  "audit-log": ["risk_lead", "admin"],
+};
 function setView(view) {
+  if (!VIEW_ROLES[view]?.includes(state.user?.role)) return;
   if (view === "fault-lab" && !state.faultLabEnabled) return;
   if (state.manualReviewPollTimer !== null) clearTimeout(state.manualReviewPollTimer);
   state.manualReviewPollTimer = null;
   state.view = view;
   const dashboard = view === "dashboard";
+  const adminMonitoring = view === "admin-monitoring";
   const analytics = view === "analytics";
   const classifications = view === "classifications";
   const manualReview = view === "manual-review";
   const faultLab = view === "fault-lab";
-  const showDecisionSummary = !dashboard && !faultLab && !manualReview;
+  const accounts = view === "accounts";
+  const loginHistory = view === "login-history";
+  const auditLog = view === "audit-log";
+  const showDecisionSummary = ["review", "analytics", "classifications"].includes(view);
+  const queueWorkspace = ["review", "analytics", "classifications"].includes(view);
   state.page = 0;
   state.manualReviewPage = 0;
   $("#work-queue-layout").classList.toggle("with-summary", showDecisionSummary);
+  $("#work-queue-layout").classList.toggle("hidden", !queueWorkspace);
   $("#dashboard-nav").classList.toggle("active", dashboard);
+  $("#admin-monitoring-nav").classList.toggle("active", adminMonitoring);
+  $("#accounts-nav").classList.toggle("active", accounts);
+  $("#login-history-nav").classList.toggle("active", loginHistory);
+  $("#audit-log-nav").classList.toggle("active", auditLog);
   $("#review-nav").classList.toggle("active", view === "review");
   $("#analytics-nav").classList.toggle("active", analytics);
   $("#classifications-nav").classList.toggle("active", classifications);
   $("#manual-review-nav").classList.toggle("active", manualReview);
   $("#fault-lab-nav").classList.toggle("active", faultLab);
-  $("#page-title").textContent = dashboard ? "Risk Overview" : classifications ? "Decision History" : analytics ? "Risk Analytics" : manualReview ? "Manual Review" : faultLab ? "Fault Injection" : "Review Queue";
+  const pageTitles = {
+    dashboard: "Risk Overview",
+    review: "Review Queue",
+    analytics: "Risk Analytics",
+    classifications: "Decision History",
+    "manual-review": "Manual Review",
+    "fault-lab": "Fault Injection",
+    "admin-monitoring": "System Monitoring",
+    accounts: "Account Management",
+    "login-history": "Login History",
+    "audit-log": "Audit Log",
+  };
+  $("#page-title").textContent = pageTitles[view];
   $("#review-kpi-grid").classList.toggle("hidden", view !== "review");
   $("#analytics-kpi-grid").classList.toggle("hidden", !analytics);
   $("#analytics-decisions").classList.toggle("hidden", !showDecisionSummary);
   $("#dashboard-content").classList.toggle("hidden", !dashboard);
-  $("#review-content").classList.toggle("hidden", dashboard || classifications || faultLab || manualReview);
+  $("#admin-monitoring-content").classList.toggle("hidden", !adminMonitoring);
+  $("#accounts-content").classList.toggle("hidden", !accounts);
+  $("#login-history-content").classList.toggle("hidden", !loginHistory);
+  $("#audit-log-content").classList.toggle("hidden", !auditLog);
+  $("#review-content").classList.toggle("hidden", !["review", "analytics"].includes(view));
   $("#classifications-content").classList.toggle("hidden", !classifications);
   $("#manual-review-content").classList.toggle("hidden", !manualReview);
   $("#fault-lab-content").classList.toggle("hidden", !faultLab);
@@ -1067,6 +1225,116 @@ function setView(view) {
     : "Cases across all risk levels, ordered by model confidence.";
   animateCurrentView();
   loadCurrentView();
+}
+
+function formatLocalTime(value) {
+  return value ? new Date(value).toLocaleString() : "—";
+}
+async function loadAccounts() {
+  const search = $("#account-search").value.trim();
+  const params = new URLSearchParams({ limit: "100" });
+  if (search) params.set("search", search);
+  try {
+    const result = await api(`/admin/users?${params}`);
+    $("#accounts-body").innerHTML = result.items.length
+      ? result.items.map((account) => {
+        const isCurrentUser = account.username === state.user.username;
+        const action = account.active ? "Lock" : "Unlock";
+        return `<tr>
+          <td><b>${escapeHtml(account.username)}</b></td>
+          <td>${escapeHtml(account.display_name)}</td>
+          <td>${escapeHtml(account.email || "—")}</td>
+          <td>${escapeHtml(titleCase(account.role))}</td>
+          <td><span class="account-state ${account.active ? "active" : "locked"}">${account.active ? "Active" : "Locked"}</span></td>
+          <td>${escapeHtml(formatLocalTime(account.created_at))}</td>
+          <td>${isCurrentUser
+            ? `<span class="muted">Current account</span>`
+            : `<button class="account-status-button secondary-button" type="button" data-user-id="${escapeHtml(account.user_id)}" data-active="${account.active}">${action}</button>`}</td>
+        </tr>`;
+      }).join("")
+      : `<tr><td colspan="7" class="empty">No accounts found.</td></tr>`;
+  } catch (error) {
+    $("#accounts-body").innerHTML = `<tr><td colspan="7" class="empty">Could not load accounts: ${escapeHtml(error.message)}</td></tr>`;
+    showToast(error.message);
+  }
+}
+async function createAccount(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(new FormData(form));
+  const submit = form.querySelector("button[type=submit]");
+  submit.disabled = true;
+  try {
+    await api("/admin/users", { method: "POST", body: JSON.stringify(fields) });
+    form.reset();
+    showToast("Account created");
+    await loadAccounts();
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    submit.disabled = false;
+  }
+}
+async function updateAccountStatus(button) {
+  const active = button.dataset.active === "true";
+  const nextStatus = !active;
+  const message = nextStatus ? "Unlock this account?" : "Lock this account and revoke its active sessions?";
+  if (!window.confirm(message)) return;
+  button.disabled = true;
+  try {
+    await api(`/admin/users/${encodeURIComponent(button.dataset.userId)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ active: nextStatus }),
+    });
+    showToast(nextStatus ? "Account unlocked" : "Account locked");
+    await loadAccounts();
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+async function loadLoginHistory() {
+  const username = $("#login-history-search").value.trim();
+  const params = new URLSearchParams({ limit: "100" });
+  if (username) params.set("username", username);
+  try {
+    const result = await api(`/admin/login-history?${params}`);
+    $("#login-history-body").innerHTML = result.items.length
+      ? result.items.map((entry) => `<tr>
+          <td>${escapeHtml(entry.username)}</td>
+          <td>${escapeHtml(entry.role ? titleCase(entry.role) : "—")}</td>
+          <td><span class="auth-result ${entry.success ? "success" : "failed"}">${entry.success ? "Successful" : "Failed"}</span></td>
+          <td>${escapeHtml(formatLocalTime(entry.occurred_at))}</td>
+        </tr>`).join("")
+      : `<tr><td colspan="4" class="empty">No sign-in events found.</td></tr>`;
+  } catch (error) {
+    $("#login-history-body").innerHTML = `<tr><td colspan="4" class="empty">Could not load login history: ${escapeHtml(error.message)}</td></tr>`;
+    showToast(error.message);
+  }
+}
+async function loadAuditLog() {
+  const search = $("#audit-log-search").value.trim();
+  const params = new URLSearchParams({ limit: "100" });
+  if (search) params.set("search", search);
+  try {
+    const result = await api(`/admin/audit-log?${params}`);
+    $("#audit-log-body").innerHTML = result.items.length
+      ? result.items.map((entry) => {
+        const details = entry.detail ? JSON.stringify(entry.detail) : "";
+        return `<tr>
+          <td>${escapeHtml(formatLocalTime(entry.ts))}</td>
+          <td>${escapeHtml(entry.actor)}</td>
+          <td>${escapeHtml(entry.event)}</td>
+          <td>${escapeHtml(`${entry.entity} · ${entry.entity_id}`)}</td>
+          <td><code>${escapeHtml(details)}</code></td>
+        </tr>`;
+      }).join("")
+      : `<tr><td colspan="5" class="empty">No audit events found.</td></tr>`;
+  } catch (error) {
+    $("#audit-log-body").innerHTML = `<tr><td colspan="5" class="empty">Could not load audit log: ${escapeHtml(error.message)}</td></tr>`;
+    showToast(error.message);
+  }
 }
 
 function renderFaultLabResult() {
@@ -1455,7 +1723,7 @@ function applySimulatorState(simulator, broadcast = true) {
   }
   const cutoff = sampledAt - SIMULATOR_CHART_WINDOW_SECONDS * 1000;
   state.simulatorHistory = state.simulatorHistory.filter((point) => point.timestamp >= cutoff);
-  if (state.view === "dashboard") renderSimulatorChart();
+  if (["dashboard", "admin-monitoring"].includes(state.view)) renderSimulatorChart();
   $("#simulator-actual-tps").textContent = simulator.history_loading && simulator.running && !simulator.offset
     ? "Loading 7 days of card history before the replay…"
     : `New cases (5-sec avg): ${Number(simulator.open_cases_per_second || 0).toLocaleString("en-US", { maximumFractionDigits: 1 })} / sec`;
@@ -1609,23 +1877,6 @@ function closeDetail(useHistory = true) {
   if (shouldGoBack) window.history.back();
 }
 
-function setAuthMode(mode) {
-  state.authMode = mode;
-  const register = mode === "register";
-  $("#auth-subtitle").textContent = register ? "Create an account to join the investigation workflow." : "Sign in to continue to the risk investigation workspace.";
-  $("#login-card-title").textContent = register ? "Create account" : "Welcome back";
-  $("#login-form").querySelector("button[type=submit]").innerHTML = register ? "Create account <span>→</span>" : "Sign in <span>→</span>";
-  $("#auth-switch").textContent = register ? "Already have an account? Sign in" : "Don't have an account? Create account";
-  $("#login-hint").classList.toggle("hidden", register);
-  $("#forgot-password").classList.toggle("hidden", register);
-  $("#google-login").classList.toggle("hidden", register);
-  $("#login-form").elements.password.autocomplete = register ? "new-password" : "current-password";
-  if (register) {
-    $("#login-form").elements.username.value = "";
-    $("#login-form").elements.password.value = "";
-  }
-}
-$("#auth-switch").addEventListener("click", () => setAuthMode(state.authMode === "login" ? "register" : "login"));
 $("#google-login").addEventListener("click", () => { window.location.href = "/api/v1/auth/google"; });
 $("#forgot-password").addEventListener("click", async () => {
   const email = prompt("Enter your registered email:");
@@ -1635,35 +1886,38 @@ $("#forgot-password").addEventListener("click", async () => {
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget));
   try {
-    const registering = state.authMode === "register";
-    const endpoint = registering ? "/api/v1/auth/register" : "/api/v1/auth/login";
-    const result = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    const result = await fetch("/api/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
     const body = await result.json();
     if (!result.ok) throw new Error(body.detail || "Authentication failed");
     state.token = body.access_token;
     localStorage.setItem("fraud_token", state.token);
     state.user = { username: data.username.trim().toLowerCase(), role: body.role };
     await loadFaultLabConfig();
-    if (registering) {
-      showToast("Account created successfully");
-      $("#login-form").elements.password.value = "";
-      setAuthMode("login");
-    }
     showApp();
     updateUser();
-    await loadCurrentView();
+    updateRoleNavigation();
+    setView(state.user.role === "admin" ? "admin-monitoring" : "dashboard");
     startDashboardPolling();
-    try {
-      await syncSimulatorState();
-    } catch (error) {
-      showToast(error.message);
-    } finally {
+    if (state.user.role === "admin") {
+      try {
+        await syncSimulatorState();
+      } catch (error) {
+        showToast(error.message);
+      }
       startSimulatorPolling();
     }
   } catch (error) {
     showToast(error.message);
   }
 });
+function updateRoleNavigation() {
+  const role = state.user?.role;
+  document.querySelectorAll("[data-roles]").forEach((element) => {
+    if (element.id === "fault-lab-nav") return;
+    element.classList.toggle("hidden", !element.dataset.roles.split(",").includes(role));
+  });
+  $("#fault-lab-nav").classList.toggle("hidden", role !== "admin" || !state.faultLabEnabled);
+}
 function updateUser() { const name = state.user?.username || "Analyst"; const role = state.user?.role === "risk_lead" ? "Risk Lead" : state.user?.role === "admin" ? "Administrator" : "Risk Analyst"; $("#user-name").textContent = name; $("#user-avatar").textContent = name[0].toUpperCase(); $("#user-role").textContent = role; }
 function renderProfile(profile) {
   const displayName = profile.display_name || profile.username;
@@ -1723,6 +1977,8 @@ $("#profile-dialog").addEventListener("click", (event) => {
 function logout() {
   if (state.manualReviewPollTimer !== null) clearTimeout(state.manualReviewPollTimer);
   state.manualReviewPollTimer = null;
+  if (state.simulatorPollTimer !== null) clearInterval(state.simulatorPollTimer);
+  state.simulatorPollTimer = null;
   localStorage.removeItem("fraud_token");
   state.token = null;
   state.user = null;
@@ -1739,6 +1995,13 @@ function logout() {
 }
 $("#logout-button").addEventListener("click", logout);
 $("#profile-logout-button").addEventListener("click", logout);
+const simulatorControls = $("#admin-simulator-controls");
+[
+  $("#simulator-tps").closest(".simulator-rate"),
+  $("#load-test-batch"),
+  $("#reset-demo-data"),
+  $("#simulator-error"),
+].forEach((element) => simulatorControls.appendChild(element));
 $("#simulator-tps").value = String(state.simulatorTps);
 $("#simulator-tps").addEventListener("input", () => { state.simulatorTpsInputDirty = true; });
 $("#simulator-tps").addEventListener("change", async () => {
@@ -1772,6 +2035,10 @@ $("#refresh-button").addEventListener("click", loadCurrentView);
 $("#load-test-batch").addEventListener("click", loadTestBatch);
 $("#reset-demo-data").addEventListener("click", resetDemoData);
 $("#dashboard-nav").addEventListener("click", () => setView("dashboard"));
+$("#admin-monitoring-nav").addEventListener("click", () => setView("admin-monitoring"));
+$("#accounts-nav").addEventListener("click", () => setView("accounts"));
+$("#login-history-nav").addEventListener("click", () => setView("login-history"));
+$("#audit-log-nav").addEventListener("click", () => setView("audit-log"));
 for (const id of ["dashboard-review-link", "dashboard-view-all", "review-nav"]) {
   $(`#${id}`).addEventListener("click", () => setView("review"));
 }
@@ -1779,6 +2046,26 @@ $("#analytics-nav").addEventListener("click", () => setView("analytics"));
 $("#classifications-nav").addEventListener("click", () => setView("classifications"));
 $("#manual-review-nav").addEventListener("click", () => setView("manual-review"));
 $("#fault-lab-nav").addEventListener("click", () => setView("fault-lab"));
+$("#account-create-form").addEventListener("submit", createAccount);
+$("#accounts-body").addEventListener("click", (event) => {
+  const button = event.target.closest(".account-status-button");
+  if (button) void updateAccountStatus(button);
+});
+let accountSearchTimer;
+$("#account-search").addEventListener("input", () => {
+  clearTimeout(accountSearchTimer);
+  accountSearchTimer = setTimeout(() => void loadAccounts(), 250);
+});
+let loginHistorySearchTimer;
+$("#login-history-search").addEventListener("input", () => {
+  clearTimeout(loginHistorySearchTimer);
+  loginHistorySearchTimer = setTimeout(() => void loadLoginHistory(), 250);
+});
+let auditLogSearchTimer;
+$("#audit-log-search").addEventListener("input", () => {
+  clearTimeout(auditLogSearchTimer);
+  auditLogSearchTimer = setTimeout(() => void loadAuditLog(), 250);
+});
 $("#fault-lab-submit").addEventListener("click", submitFaultLab);
 $("#fault-injection-apply").addEventListener("click", () => saveFaultInjectionConfig());
 $("#fault-injection-clear").addEventListener("click", () => saveFaultInjectionConfig(true));

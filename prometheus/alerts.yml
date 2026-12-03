@@ -1,6 +1,43 @@
 # Alert rules for model monitoring (FR-10) and the scoring hot path.
 # Gauges are refreshed every DRIFT_MONITOR_INTERVAL_S by the Analyst API.
 groups:
+  - name: fraud-service-availability
+    rules:
+      - alert: FraudAnalystApiUnavailable
+        expr: absent(up{job="analyst-api"}) or up{job="analyst-api"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Analyst API is unavailable"
+          description: "Prometheus cannot scrape the Analyst API. Check the API container and its /metrics endpoint."
+      - alert: FraudScoringWorkerUnavailable
+        expr: absent(up{job="scoring-worker"}) or up{job="scoring-worker"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Scoring worker is unavailable"
+          description: "No scoring worker target is responding to Prometheus. Transactions may remain unscored."
+      - alert: FraudLlmWorkerUnavailable
+        expr: absent(up{job="llm-worker"}) or up{job="llm-worker"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "LLM worker is unavailable"
+          description: "Prometheus cannot scrape the LLM worker. Brief generation may be delayed or fall back."
+      - alert: FraudPostgresUnavailable
+        expr: fraud_dependency_up{dependency="postgres"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "PostgreSQL is unavailable to the Analyst API"
+          description: "The API cannot acquire a connection from its read or write database pool."
+      - alert: FraudRedisUnavailable
+        expr: fraud_dependency_up{dependency="redis"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Redis is unavailable to the Analyst API"
+          description: "The API cannot reach Redis; transaction and case queues may stop progressing."
   - name: fraud-model-monitoring
     rules:
       - alert: FraudFeatureDriftSignificant

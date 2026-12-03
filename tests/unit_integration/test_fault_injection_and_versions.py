@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 import fraud_common.faults as faults
 import scoring_worker.processor as scoring
-from analyst_api.auth import User, simulator_or_user
+from analyst_api.auth import User, simulator_or_admin
 from analyst_api.routes import admin
 from analyst_api.state import state
 from fraud_common.config import get_settings
@@ -105,7 +105,7 @@ async def test_provider_caches_and_survives_redis_errors(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_llm_fault_config_runtime_failure_and_clear(monkeypatch):
-    _settings(monkeypatch, llm_stub_fail_rate=0.1)
+    _settings(monkeypatch, llm_provider="stub", llm_stub_fail_rate=0.1)
     redis = FakeRedis()
     assert (await faults.read_llm_config(redis)).failure_rate == 0.1
     await faults.write_llm_config(redis, 1.0, 80, "admin")
@@ -270,16 +270,18 @@ def test_fault_update_validates_ranges():
 
 
 @pytest.mark.asyncio
-async def test_authenticated_users_may_change_faults(monkeypatch):
+async def test_fault_updates_require_admin_or_simulator(monkeypatch):
     import analyst_api.auth as auth
 
     monkeypatch.setattr(auth, "require_simulator", AsyncMock(return_value="simulator"))
-    assert await simulator_or_user("key", None) == "simulator"
+    assert await simulator_or_admin("key", None) == "simulator"
     analyst = auth.User("analyst1", Role.ANALYST)
     monkeypatch.setattr(auth, "current_user", AsyncMock(return_value=analyst))
-    assert await simulator_or_user(None, object()) == analyst
+    with pytest.raises(HTTPException) as exc_info:
+        await simulator_or_admin(None, object())
+    assert exc_info.value.status_code == 403
     monkeypatch.setattr(auth, "current_user", AsyncMock(return_value=auth.User("admin", Role.ADMIN)))
-    assert await simulator_or_user(None, object()) == auth.User("admin", Role.ADMIN)
+    assert await simulator_or_admin(None, object()) == "admin"
 
 
 # ---------------------------------------------------------------- versions

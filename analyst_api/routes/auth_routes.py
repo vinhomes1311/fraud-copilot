@@ -8,7 +8,6 @@ import smtplib
 from email.message import EmailMessage
 from urllib.parse import urlencode
 
-import asyncpg
 import httpx
 from fastapi import Query
 from fastapi.responses import RedirectResponse
@@ -56,11 +55,6 @@ class LoginRequest(BaseModel):
     password: str = Field(max_length=128)
 
 
-class RegisterRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
-    password: str = Field(min_length=8, max_length=128)
-
-
 class EmailRequest(BaseModel):
     email: str = Field(min_length=5, max_length=254)
 
@@ -91,7 +85,12 @@ async def _send_email(to: str, subject: str, body: str) -> None:
 
 @router.post("/auth/login")
 async def login(body: LoginRequest):
-    user = await authenticate(body.username.strip().lower(), body.password)
+    username = body.username.strip().lower()
+    user = await authenticate(username, body.password)
+    await state.db.wexec(
+        "INSERT INTO login_history (username, role, success) VALUES ($1,$2,$3)",
+        username, user.role.value if user else None, user is not None,
+    )
     if not user:
         raise HTTPException(401, "Invalid username or password")
     return {"access_token": create_token(user), "token_type": "bearer", "role": user.role}
@@ -140,21 +139,9 @@ async def get_profile(user: User = Depends(current_user)):
     }
 
 
-@router.post("/auth/register", status_code=201)
-async def register(body: RegisterRequest):
-    username = body.username.strip().lower()
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,49}", username):
-        raise HTTPException(422, "Username may contain lowercase letters, numbers, ., _, and -")
-    async with state.db.write_tx() as conn:
-        try:
-            row = await conn.fetchrow(
-                """INSERT INTO users (username, email, display_name, password_hash, role, email_verified)
-                   VALUES ($1, NULL, $1, $2, 'analyst', true) RETURNING username, role""",
-                username, hash_password(body.password))
-        except asyncpg.UniqueViolationError as exc:
-            raise HTTPException(409, "Username already exists") from exc
-    user = User(row["username"], Role(row["role"]))
-    return {"access_token": create_token(user), "token_type": "bearer", "role": user.role}
+@router.post("/auth/register", status_code=403)
+async def register():
+    raise HTTPException(403, "Self-registration is disabled. Contact an administrator.")
 
 
 @router.get("/auth/verify")
@@ -216,12 +203,15 @@ async def google_callback(code: str = Query(min_length=1)):
         profile = (await client.get("https://openidconnect.googleapis.com/v1/userinfo",
                                     headers={"Authorization": f"Bearer {access_token}"})).json()
     email = profile["email"].lower()
-    row = await state.db.rfetchrow("SELECT username, role FROM users WHERE email=$1", email)
+    row = await state.db.rfetchrow(
+        "SELECT username, role FROM users WHERE email=$1 AND active=true",
+        email,
+    )
     if row is None:
-        username = re.sub(r"[^a-z0-9._-]", "-", email.split("@")[0])[:40]
-        row = await state.db.wfetchrow(
-            """INSERT INTO users (username,email,display_name,password_hash,email_verified)
-               VALUES ($1,$2,$3,$4,true) RETURNING username,role""",
-            username, email, profile.get("name", username), hash_password(secrets.token_urlsafe(32)))
+        raise HTTPException(403, "Account is not provisioned or is locked.")
+    await state.db.wexec(
+        "INSERT INTO login_history (username, role, success) VALUES ($1,$2,true)",
+        row["username"], row["role"],
+    )
     jwt_token = create_token(User(row["username"], Role(row["role"])))
     return RedirectResponse(f"{s.app_base_url}/#access_token={jwt_token}")

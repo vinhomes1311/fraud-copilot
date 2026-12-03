@@ -3026,6 +3026,23 @@ body { background: #fff7f8; }
 .signal-queue-breakdown { display: grid; gap: 7px; }
 .signal-queue-breakdown > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.8); color: #797481; font-size: 9px; }
 .signal-queue-breakdown b { color: #514d59; font: 700 10px "Space Grotesk"; }
+.dashboard-service-health-panel { padding: 20px 24px; }
+.service-health-badge { padding: 6px 10px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.service-health-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 9px; margin-top: 15px; }
+.service-health-item { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 10px 12px; border: 1px solid #e8ebee; border-radius: 10px; background: #fff; }
+.service-health-item > div { display: grid; gap: 3px; min-width: 0; }
+.service-health-item b { overflow: hidden; color: #514d59; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.service-health-item small { color: #898493; font-size: 9px; }
+.service-health-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #9aa2ad; }
+.service-health-healthy .service-health-dot { background: #39a873; box-shadow: 0 0 0 3px #39a87320; }
+.service-health-degraded .service-health-dot { background: #d9972f; box-shadow: 0 0 0 3px #d9972f20; }
+.service-health-unhealthy .service-health-dot { background: #d84c67; box-shadow: 0 0 0 3px #d84c6720; }
+.service-health-unknown .service-health-dot { background: #9aa2ad; }
+.service-health-badge.service-health-healthy { background: #e9f7ef; color: #39815c; }
+.service-health-badge.service-health-degraded { background: #fff4df; color: #9b6818; }
+.service-health-badge.service-health-unhealthy { background: #fff0f1; color: #b13d54; }
+.service-health-badge.service-health-unknown { background: #f0eff3; color: #706a78; }
+.service-health-updated { margin-top: 10px; color: #9993a0; font-size: 9px; text-align: right; }
 .app-shell.dashboard-theme .signal-health-header h4,
 .app-shell.dashboard-theme .signal-group-heading h5 { color: #3f3b4d; }
 .app-shell.dashboard-theme .signal-health-header > div > p:last-child,
@@ -3038,6 +3055,32 @@ body { background: #fff7f8; }
   .signal-health-group { padding: 13px; }
   .signal-health-header { align-items: flex-start; }
   .signal-health-live { padding: 6px 8px; font-size: 9px; }
+}
+
+.account-create-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; align-items: end; }
+.account-create-form label { display: grid; gap: 6px; color: #647084; font-size: 11px; font-weight: 650; }
+.account-create-form input, .account-create-form select { min-width: 0; width: 100%; padding: 10px 11px; border: 1px solid #e0e4eb; border-radius: 8px; background: #fff; color: #303547; font: inherit; }
+.account-create-form input:focus, .account-create-form select:focus { outline: 2px solid #356ae633; border-color: #356ae6; }
+.account-form-note { grid-column: 1 / -1; margin: 0; color: #858b9b; font-size: 10px; }
+.account-create-form > button { justify-self: start; }
+.account-status-button { min-width: 76px; padding: 7px 10px; }
+.account-state { display: inline-flex; padding: 5px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+.account-state.active { background: #e9f7ef; color: #39815c; }
+.account-state.locked { background: #fff0f1; color: #b13d54; }
+.auth-result { display: inline-flex; padding: 5px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+.auth-result.success { background: #e9f7ef; color: #39815c; }
+.auth-result.failed { background: #fff0f1; color: #b13d54; }
+.admin-queue-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 15px; }
+.admin-queue-stats > div { display: grid; gap: 7px; padding: 14px; border: 1px solid #e8ebee; border-radius: 10px; background: #fff; }
+.admin-queue-stats small { color: #898493; font-size: 10px; }
+.admin-queue-stats strong { color: #303547; font: 700 22px "Space Grotesk"; }
+.admin-simulator-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.admin-simulator-controls .simulator-rate { margin-right: auto; }
+#audit-log-body code { display: block; max-width: 460px; overflow-wrap: anywhere; white-space: normal; color: #657087; font-size: 10px; }
+@media (max-width: 560px) {
+  .admin-queue-stats { grid-template-columns: 1fr; }
+  .admin-simulator-controls { align-items: stretch; flex-direction: column; }
+  .admin-simulator-controls .simulator-rate { margin-right: 0; }
 }
 
 /* Multi-page table filters */

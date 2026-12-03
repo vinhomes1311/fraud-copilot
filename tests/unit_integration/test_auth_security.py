@@ -26,7 +26,6 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import asyncpg
 import jwt
 import pytest
 from fastapi import HTTPException
@@ -46,7 +45,6 @@ from analyst_api.auth import (
 from analyst_api.routes.auth_routes import (
     EmailRequest,
     LoginRequest,
-    RegisterRequest,
     ResetRequest,
     forgot_password,
     google_callback,
@@ -163,18 +161,40 @@ async def test_authenticate_scenarios():
 async def test_current_user_valid_and_missing_token():
     user = User(username="analyst_bob", role=Role.ANALYST)
     token = create_token(user)
+    db = MockDb()
+    previous_db = state.db
+    state.db = db
+    db.wfetchrow_handler = lambda sql, username: {"username": username, "role": "analyst"}
 
-    # 1. Valid token
-    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
-    authed_user = await current_user(creds)
-    assert authed_user.username == "analyst_bob"
-    assert authed_user.role == Role.ANALYST
+    try:
+        # 1. Valid token is checked against the current account record.
+        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        authed_user = await current_user(creds)
+        assert authed_user.username == "analyst_bob"
+        assert authed_user.role == Role.ANALYST
 
-    # 2. Missing credentials (creds is None) -> 401 "Thiếu token"
-    with pytest.raises(HTTPException) as exc_info:
-        await current_user(None)
-    assert exc_info.value.status_code == 401
-    assert "Thiếu token" in exc_info.value.detail
+        # 2. Missing credentials (creds is None) -> 401 "Thiếu token"
+        with pytest.raises(HTTPException) as exc_info:
+            await current_user(None)
+        assert exc_info.value.status_code == 401
+        assert "Thiếu token" in exc_info.value.detail
+    finally:
+        state.db = previous_db
+
+
+@pytest.mark.asyncio
+async def test_current_user_rejects_locked_account():
+    db = MockDb()
+    previous_db = state.db
+    state.db = db
+    db.wfetchrow_handler = lambda sql, username: None
+    token = create_token(User(username="locked_user", role=Role.ANALYST))
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+        assert exc_info.value.status_code == 401
+    finally:
+        state.db = previous_db
 
 
 @pytest.mark.asyncio
@@ -262,13 +282,20 @@ async def test_simulator_or_user():
     with pytest.raises(HTTPException):
         await simulator_or_user(x_api_key="wrong_key", creds=None)
 
-    # 3. User with JWT bearer
-    res = await simulator_or_user(x_api_key=None, creds=creds)
-    assert res.username == "analyst_carol"
+    db = MockDb()
+    previous_db = state.db
+    state.db = db
+    db.wfetchrow_handler = lambda sql, username: {"username": username, "role": "analyst"}
+    try:
+        # 3. User with JWT bearer
+        res = await simulator_or_user(x_api_key=None, creds=creds)
+        assert res.username == "analyst_carol"
 
-    # 4. Neither API key nor Bearer token -> 401
-    with pytest.raises(HTTPException):
-        await simulator_or_user(x_api_key=None, creds=None)
+        # 4. Neither API key nor Bearer token -> 401
+        with pytest.raises(HTTPException):
+            await simulator_or_user(x_api_key=None, creds=None)
+    finally:
+        state.db = previous_db
 
 
 # ===========================================================================
@@ -282,12 +309,14 @@ async def test_login_route_success_and_failure():
     state.db = db
 
     password_hash = hash_password("correct-pass")
+    login_events = []
     db.rfetchrow_handler = lambda sql, username: {
         "username": username,
         "role": "analyst",
         "password_hash": password_hash,
         "email_verified": True,
     }
+    db.wexec_handler = lambda sql, *args: login_events.append(args)
 
     try:
         # Success
@@ -303,37 +332,19 @@ async def test_login_route_success_and_failure():
             await login(req_bad)
         assert exc_info.value.status_code == 401
         assert "Invalid username or password" in exc_info.value.detail
+        assert login_events == [
+            ("analyst1", "analyst", True),
+            ("analyst1", None, False),
+        ]
     finally:
         state.db = prev_db
 
 
 @pytest.mark.asyncio
-async def test_register_invalid_username_format_and_duplicate():
-    db = MockDb()
-    prev_db = state.db
-    state.db = db
-
-    try:
-        # 1. Invalid username regex format (has spaces or special characters)
-        req_invalid = RegisterRequest(username="invalid user!", password="password123")
-        with pytest.raises(HTTPException) as exc_info:
-            await register(req_invalid)
-        assert exc_info.value.status_code == 422
-        assert "Username may contain" in exc_info.value.detail
-
-        # 2. Duplicate username in DB -> UniqueViolationError -> 409
-        class ConnDuplicate:
-            async def fetchrow(self, sql, *args):
-                raise asyncpg.UniqueViolationError("Duplicate key")
-
-        db.tx_conn = ConnDuplicate()
-        req_dup = RegisterRequest(username="duplicate-user", password="password123")
-        with pytest.raises(HTTPException) as exc_info:
-            await register(req_dup)
-        assert exc_info.value.status_code == 409
-        assert "Username already exists" in exc_info.value.detail
-    finally:
-        state.db = prev_db
+async def test_register_route_rejects_public_account_creation():
+    with pytest.raises(HTTPException) as exc_info:
+        await register()
+    assert exc_info.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -497,14 +508,13 @@ async def test_google_login_routes():
         assert resp.status_code == 307
         assert "access_token=" in resp.headers["location"]
 
-    # 4. google_callback: new user provisioning
+    # 4. Google OAuth cannot provision unapproved accounts.
     db.rfetchrow_handler = lambda sql, email: None
-    db.wfetchrow_handler = lambda sql, *args: {"username": args[0], "role": "analyst"}
 
     with patch("httpx.AsyncClient", return_value=MockHttpxClient()):
-        resp_new = await google_callback(code="auth_code_new_user")
-        assert resp_new.status_code == 307
-        assert "access_token=" in resp_new.headers["location"]
+        with pytest.raises(HTTPException) as exc_info:
+            await google_callback(code="auth_code_new_user")
+        assert exc_info.value.status_code == 403
 
     state.settings = prev_settings
     state.db = prev_db

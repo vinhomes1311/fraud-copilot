@@ -25,7 +25,7 @@ from ..state import state
 from .ingest import store_labels
 
 router = APIRouter(prefix="/demo", tags=["demo"])
-demo_user = require_roles(Role.ANALYST, Role.RISK_LEAD)
+demo_user = require_roles(Role.ADMIN)
 logger = logging.getLogger(__name__)
 DATASET_PATH = Path(__file__).resolve().parents[2] / "data" / "fraudTest.csv"
 TRAIN_PATH = DATASET_PATH.parent / "fraudTrain.csv"

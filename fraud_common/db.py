@@ -43,6 +43,13 @@ class Database:
             if pool:
                 await pool.close()
 
+    async def ping(self) -> None:
+        for pool in (self.write, self.read):
+            if pool is None:
+                raise RuntimeError("Database pool is not connected")
+            async with pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+
     # --- ghi (Primary)
     async def wexec(self, sql: str, *args: Any) -> str:
         return await self.write.execute(sql, *args)

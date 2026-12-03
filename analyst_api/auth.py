@@ -64,9 +64,23 @@ async def current_user(creds: HTTPAuthorizationCredentials | None = Depends(_bea
         raise HTTPException(401, "Thiếu token", headers={"WWW-Authenticate": "Bearer"})
     try:
         data = jwt.decode(creds.credentials, get_settings().jwt_secret, algorithms=["HS256"])
-        return User(data["sub"], Role(data["role"]))
+        username = data["sub"]
+        if not isinstance(username, str) or not username:
+            raise ValueError("Invalid token subject")
+        Role(data["role"])
     except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(401, "Token không hợp lệ hoặc hết hạn", headers={"WWW-Authenticate": "Bearer"})
+    # Read from the primary so account locks revoke existing JWTs without replica lag.
+    row = await state.db.wfetchrow(
+        "SELECT username, role FROM users WHERE username=$1 AND active=true",
+        username,
+    )
+    if row is None:
+        raise HTTPException(401, "Tài khoản không hoạt động", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        return User(row["username"], Role(row["role"]))
+    except (KeyError, ValueError):
+        raise HTTPException(401, "Tài khoản không hợp lệ", headers={"WWW-Authenticate": "Bearer"})
 
 
 def require_roles(*roles: Role):
@@ -105,3 +119,15 @@ async def simulator_or_admin(
     if user.role != Role.ADMIN:
         raise HTTPException(403, "Không đủ quyền")
     return user.username
+
+
+async def simulator_or_reviewer(
+    x_api_key: str | None = Header(default=None),
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> User | str:
+    if x_api_key:
+        return await require_simulator(x_api_key)
+    user = await current_user(creds)
+    if user.role not in {Role.ANALYST, Role.RISK_LEAD}:
+        raise HTTPException(403, "Không đủ quyền")
+    return user
