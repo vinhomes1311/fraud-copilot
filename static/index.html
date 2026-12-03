@@ -189,8 +189,10 @@
               <label>Email (optional)<input name="email" type="email" maxlength="254" /></label>
               <label>Role<select name="role" required><option value="analyst">Analyst</option><option value="risk_lead">Risk Lead</option><option value="admin">Admin</option></select></label>
               <label>Initial password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required /></label>
-              <p class="account-form-note">Share the initial password with the user through a secure channel.</p>
-              <button class="primary-button" type="submit">Create account</button>
+              <div class="account-form-footer">
+                <p class="account-form-note">Share the initial password with the user through a secure channel.</p>
+                <button class="primary-button" type="submit">Create account</button>
+              </div>
             </form>
             <section class="queue-card">
               <div class="toolbar"><label class="search-wrap"><input id="account-search" type="search" placeholder="Search username, name, or email..." /></label></div>

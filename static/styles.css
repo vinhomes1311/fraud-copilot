@@ -3057,12 +3057,42 @@ body { background: #fff7f8; }
   .signal-health-live { padding: 6px 8px; font-size: 9px; }
 }
 
-.account-create-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; align-items: end; }
-.account-create-form label { display: grid; gap: 6px; color: #647084; font-size: 11px; font-weight: 650; }
-.account-create-form input, .account-create-form select { min-width: 0; width: 100%; padding: 10px 11px; border: 1px solid #e0e4eb; border-radius: 8px; background: #fff; color: #303547; font: inherit; }
-.account-create-form input:focus, .account-create-form select:focus { outline: 2px solid #356ae633; border-color: #356ae6; }
-.account-form-note { grid-column: 1 / -1; margin: 0; color: #858b9b; font-size: 10px; }
-.account-create-form > button { justify-self: start; }
+.account-create-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 18px;
+  align-items: end;
+  max-width: 1040px;
+  padding: 22px;
+}
+.account-create-form label { display: grid; gap: 7px; color: #647084; font-size: 11px; font-weight: 650; }
+.account-create-form input, .account-create-form select {
+  min-width: 0;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #e1dee6;
+  border-radius: 11px;
+  background: #fff;
+  color: #303547;
+  font: inherit;
+}
+.account-create-form input:focus, .account-create-form select:focus {
+  outline: 0;
+  border-color: #df7187;
+  box-shadow: 0 0 0 3px #d7193f18;
+}
+.account-form-footer {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 4px;
+  border-top: 1px solid #f0e7ea;
+}
+.account-form-note { margin: 0; color: #858b9b; font-size: 11px; line-height: 1.5; }
+.account-form-footer .primary-button { min-width: 150px; padding: 11px 15px; border-radius: 10px; font-size: 12px; }
 .account-status-button { min-width: 76px; padding: 7px 10px; }
 .account-state { display: inline-flex; padding: 5px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; }
 .account-state.active { background: #e9f7ef; color: #39815c; }
@@ -3081,6 +3111,11 @@ body { background: #fff7f8; }
   .admin-queue-stats { grid-template-columns: 1fr; }
   .admin-simulator-controls { align-items: stretch; flex-direction: column; }
   .admin-simulator-controls .simulator-rate { margin-right: 0; }
+}
+@media (max-width: 640px) {
+  .account-create-form { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; }
+  .account-form-footer { align-items: stretch; flex-direction: column; }
+  .account-form-footer .primary-button { width: 100%; }
 }
 
 /* Multi-page table filters */
