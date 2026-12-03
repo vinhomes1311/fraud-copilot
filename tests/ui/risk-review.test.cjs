@@ -276,7 +276,9 @@ test('demo reset asks for confirmation and restarts replay through the reset end
   assert.equal(messages[0], 'Deleted 3 demo transactions and 2 cases; replay restarted');
 });
 
-test('case drawer integrates the new sections and copies the full ID without changing server data', async () => {
+const jsonResponse = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+
+function openDashboard({ session = new Map(), local = new Map(), hash = '', respond } = {}) {
   const elements = new Map();
   function element(selector) {
     if (!elements.has(selector)) {
@@ -286,6 +288,8 @@ test('case drawer integrates the new sections and copies the full ID without cha
         setAttribute() {},
         appendChild(child) { (this.children ||= []).push(child); },
         closest(parentSelector) { return element(parentSelector); },
+        querySelector(childSelector) { return element(childSelector); },
+        querySelectorAll() { return []; },
         classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name),
           toggle: (name, force) => {
             if (force === true) { classes.add(name); return true; }
@@ -299,20 +303,53 @@ test('case drawer integrates the new sections and copies the full ID without cha
     return elements.get(selector);
   }
   let copied;
+  let onSimulatorMessage;
   const requests = [];
-  const sandbox = {
-    window: { addEventListener() {} },
-    document: { querySelector: element, querySelectorAll: () => [] },
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    setTimeout: () => 0, clearInterval() {},
-    navigator: { clipboard: { async writeText(value) { copied = value; } } },
-    fetch: async (path, options) => { requests.push({ path, options });
-      return { ok: true, status: 200, json: async () => ({ ...example, case_id: 101,
-        actions: [], brief: null }) }; },
+  const timers = new Set();
+  const location = { hash, pathname: '/', search: '' };
+  const history = {
+    state: null,
+    pushState(state, _, nextHash) { this.state = state; location.hash = nextHash; },
+    replaceState(state) { this.state = state; location.hash = ''; },
   };
+  const storage = (data) => ({
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key),
+  });
+  const sandbox = {
+    window: { addEventListener() {}, matchMedia: () => ({ matches: true }), history, location },
+    document: { querySelector: element, querySelectorAll: () => [] },
+    localStorage: storage(local), sessionStorage: storage(session), URLSearchParams,
+    setTimeout: () => 0, clearTimeout() {},
+    setInterval: (callback) => { timers.add(callback); return callback; },
+    clearInterval: (callback) => timers.delete(callback),
+    BroadcastChannel: class {
+      addEventListener(_, callback) { onSimulatorMessage = callback; }
+      postMessage() {}
+    },
+    FormData: class { constructor(fields) { return Object.entries(fields); } },
+    navigator: { clipboard: { async writeText(value) { copied = value; } } },
+    fetch: async (path, options) => {
+      requests.push({ path, options });
+      if (respond) return respond(path, options);
+      return jsonResponse({ ...example, case_id: 101, actions: [], brief: null });
+    },
+  };
+  for (const selector of ['#login-view', '#app-view', '#retry-session']) element(selector).classList.add('hidden');
+  element('.dashboard-background-video').pause = () => {};
   vm.createContext(sandbox);
   vm.runInContext(readFileSync(resolve(root, 'static/risk-review.js'), 'utf8'), sandbox);
   vm.runInContext(readFileSync(resolve(root, 'static/app.js'), 'utf8'), sandbox);
+  return {
+    sandbox, element, requests, timers, location, readClipboard: () => copied,
+    receiveSimulatorState: (state) => onSimulatorMessage({ data: { type: 'simulator-state', state } }),
+  };
+}
+
+test('case drawer integrates the new sections and copies the full ID without changing server data', async () => {
+  const { sandbox, element, requests, readClipboard } = openDashboard();
+  sandbox.saveSessionToken('test-token');
   await sandbox.openDetail(101);
   const html = element('#detail-content').innerHTML;
   assert.match(html, /Transaction overview/);
@@ -323,10 +360,107 @@ test('case drawer integrates the new sections and copies the full ID without cha
   assert.match(html, /data-action="CONFIRMED_FRAUD"/);
   assert.ok(element('#detail-panel').classList.contains('open'));
   await element('#detail-content .copy-transaction-id').handlers.click();
-  assert.equal(copied, example.txn_id);
+  assert.equal(readClipboard(), example.txn_id);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].path, '/api/v1/cases/101');
   assert.equal(requests[0].options.method, undefined);
+});
+
+test('login survives a page reload and the case drawer and polling reconnect', async () => {
+  const session = new Map();
+  const respond = (path) => {
+    if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role: 'analyst' });
+    if (path.endsWith('/auth/session')) return jsonResponse({ username: 'analyst1', role: 'analyst' });
+    if (path.endsWith('/cases/101')) return jsonResponse({ ...example, case_id: 101, actions: [] });
+    return jsonResponse({ items: [], total: 0 });
+  };
+  const initial = openDashboard({ session, respond });
+  await initial.element('#login-form').handlers.submit({
+    preventDefault() {}, currentTarget: { username: 'analyst1', password: 'synthetic' },
+  });
+  initial.sandbox.setView('review');
+  await initial.sandbox.openDetail(101);
+
+  const reloaded = openDashboard({ session, respond, hash: initial.location.hash });
+  await new Promise(setImmediate);
+  assert.equal(reloaded.requests[0].path, '/api/v1/auth/session');
+  assert.equal(reloaded.requests[0].options.cache, 'no-store');
+  assert.equal(reloaded.requests[0].options.headers.Authorization, 'Bearer test-token');
+  assert.equal(reloaded.element('#page-title').textContent, 'Review Queue');
+  assert.equal(reloaded.element('#user-name').textContent, 'analyst1');
+  assert.ok(!reloaded.element('#app-view').classList.contains('hidden'));
+  assert.ok(reloaded.element('#detail-panel').classList.contains('open'));
+  assert.equal(reloaded.timers.size, 1);
+  reloaded.sandbox.closeDetail();
+  assert.equal(reloaded.location.hash, '');
+
+  reloaded.element('#logout-button').handlers.click();
+  assert.equal(session.size, 0);
+  assert.equal(reloaded.timers.size, 0);
+  assert.equal(openDashboard({ session, respond }).requests.length, 0);
+});
+
+test('a temporary session lookup failure retains the token and allows reconnect', async () => {
+  const session = new Map([['fraud_view', 'accounts']]);
+  const local = new Map([['fraud_token', 'legacy-token']]);
+  let first = true;
+  const { element, requests } = openDashboard({ session, local, respond: (path) => {
+    if (!path.endsWith('/auth/session')) return jsonResponse({});
+    if (first) {
+      first = false;
+      throw new Error('Network is unavailable');
+    }
+    return jsonResponse({ username: 'analyst1', role: 'analyst' });
+  } });
+  await new Promise(setImmediate);
+  assert.equal(session.get('fraud_token'), 'legacy-token');
+  assert.equal(local.has('fraud_token'), false);
+  assert.ok(!element('#retry-session').classList.contains('hidden'));
+
+  await element('#retry-session').handlers.click();
+  assert.equal(element('#page-title').textContent, 'Risk Overview');
+  assert.equal(requests.some(({ path }) => path.includes('/admin/users')), false);
+  assert.ok(element('#retry-session').classList.contains('hidden'));
+});
+
+test('a rejected stored session is cleared and returns to sign-in', async () => {
+  const session = new Map([['fraud_token', 'expired-token'], ['fraud_view', 'review']]);
+  const { element, timers, requests } = openDashboard({ session, respond: () => jsonResponse({}, 401) });
+  await new Promise(setImmediate);
+  assert.equal(session.size, 0);
+  assert.equal(timers.size, 0);
+  assert.equal(requests.length, 1);
+  assert.ok(!element('#login-view').classList.contains('hidden'));
+  assert.ok(element('#app-view').classList.contains('hidden'));
+});
+
+test('simulator updates only refresh an authenticated tab', async () => {
+  const { element, sandbox, requests, receiveSimulatorState } = openDashboard({ respond: (path) => {
+    if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role: 'analyst' });
+    return jsonResponse({ items: [], total: 0 });
+  } });
+  const simulator = { offset: 10, tps: 1, version: 1, running: true, open_cases_per_second: 1 };
+
+  receiveSimulatorState(simulator);
+  await assert.rejects(sandbox.api('/cases/analytics/dashboard'), /Please sign in/);
+  assert.equal(requests.length, 0);
+  assert.equal(element('#simulator-actual-tps').textContent, '');
+
+  await element('#login-form').handlers.submit({
+    preventDefault() {}, currentTarget: { username: 'analyst1', password: 'synthetic' },
+  });
+  sandbox.setView('review');
+  const beforeUpdate = requests.length;
+  receiveSimulatorState({ ...simulator, offset: 11 });
+  assert.equal(requests.length, beforeUpdate + 1);
+  assert.match(requests.at(-1).path, /^\/api\/v1\/cases\?/);
+  assert.equal(requests.at(-1).options.headers.Authorization, 'Bearer test-token');
+  assert.match(element('#simulator-actual-tps').textContent, /1 \/ sec/);
+
+  element('#logout-button').handlers.click();
+  receiveSimulatorState({ ...simulator, offset: 12 });
+  await new Promise(setImmediate);
+  assert.equal(requests.length, beforeUpdate + 1);
 });
 
 test('model details show input data, prompt and playbook versions for traceability', () => {
