@@ -14,7 +14,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StrictBool
 
 from fraud_common.config import get_settings
-from fraud_common.queues import QUEUE_CASE_EVENTS, QUEUE_LLM_JOBS, QUEUE_ML_JOBS
 from fraud_common.schemas import AnalystAction, CaseOutcome, CaseStatus, RiskLeadDecision, RiskLevel, Role
 
 from ..audit import write_audit
@@ -35,6 +34,9 @@ SCORE_BAND_BOUNDS: dict[str, tuple[float | None, float | None]] = {
 
 router = APIRouter(prefix="/cases", tags=["cases"])
 any_reviewer = require_roles(Role.ANALYST, Role.RISK_LEAD)
+risk_lead_only = require_roles(Role.RISK_LEAD)
+admin_only = require_roles(Role.ADMIN)
+analyst_only = require_roles(Role.ANALYST)
 log = logging.getLogger(__name__)
 
 ACTION_TO_STATUS = {
@@ -268,7 +270,7 @@ async def list_cases(
 
 @router.get("/analytics/transactions")
 async def list_analytics_transactions(
-    user: User = Depends(any_reviewer),
+    user: User = Depends(risk_lead_only),
     risk_level: RiskLevel | None = None,
     status: CaseStatus | None = None,
     stream: ScoringStream | None = None,
@@ -328,13 +330,6 @@ async def get_dashboard_analytics(
                       WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
                         AND c.risk_level = 'MEDIUM' AND c.created_at >= now() - interval '60 minutes'
                   ) AS medium_open_last_hour,
-                  count(*) FILTER (WHERE s.status <> 'SCORED') AS unscored_total,
-                  count(*) FILTER (
-                      WHERE s.status <> 'SCORED' AND s.scored_at >= now() - interval '24 hours'
-                  ) AS unscored_last_24h,
-                  coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.latency_ms)
-                      FILTER (WHERE s.status = 'SCORED' AND s.latency_ms IS NOT NULL
-                                AND s.scored_at >= now() - interval '60 minutes'), 0) AS latency_p95_ms,
                   coalesce(avg(s.calibrated_prob) FILTER (WHERE s.status = 'SCORED'), 0) AS average_probability
            FROM scoring_results s
            LEFT JOIN cases c ON c.txn_id = s.txn_id"""
@@ -352,60 +347,10 @@ async def get_dashboard_analytics(
            ORDER BY s.calibrated_prob DESC NULLS LAST, c.created_at DESC
            LIMIT 6"""
     )
-    top_features = await state.db.rfetch(
-        """SELECT item.data->>'feature' AS feature,
-                  count(*)::int AS occurrences,
-                  coalesce(avg(abs((item.data->>'contribution')::double precision)), 0)::double precision
-                      AS average_impact
-           FROM scoring_results s
-           CROSS JOIN LATERAL jsonb_array_elements(
-               CASE WHEN jsonb_typeof(s.explanations) = 'array'
-                    THEN s.explanations ELSE '[]'::jsonb END
-           ) AS item(data)
-           WHERE s.status = 'SCORED'
-             AND s.scored_at >= now() - interval '24 hours'
-             AND item.data->>'feature' IS NOT NULL
-             AND item.data->>'feature' <> 'model_probability'
-             AND item.data->>'contribution' IS NOT NULL
-           GROUP BY item.data->>'feature'
-           ORDER BY occurrences DESC, average_impact DESC
-           LIMIT 5"""
-    )
-    validation_issues = await state.db.rfetch(
-        """SELECT item.issue->>'field' AS field, item.issue->>'msg' AS message,
-                  count(*)::int AS occurrences
-           FROM scoring_results s
-           CROSS JOIN LATERAL jsonb_array_elements(
-               CASE WHEN jsonb_typeof(s.validation_errors) = 'array'
-                    THEN s.validation_errors ELSE '[]'::jsonb END
-           ) AS item(issue)
-           WHERE s.status <> 'SCORED'
-             AND s.scored_at >= now() - interval '24 hours'
-             AND item.issue->>'field' IS NOT NULL
-           GROUP BY item.issue->>'field', item.issue->>'msg'
-           ORDER BY occurrences DESC, field
-           LIMIT 5"""
-    )
-    dead_queue_names = (QUEUE_ML_JOBS, QUEUE_CASE_EVENTS, QUEUE_LLM_JOBS)
-    if state.redis is None:
-        raise HTTPException(status_code=503, detail="Redis is unavailable")
-    dead_counts = await asyncio.gather(
-        *(state.redis.llen(f"{queue}:dead") for queue in dead_queue_names)
-    )
     return {
         "summary": dict(summary),
         "decision_breakdown": decision_breakdown,
         "recent_cases": [dict(row) for row in recent_cases],
-        "signal_health": {
-            "window_hours": 24,
-            "top_features": [dict(row) for row in top_features],
-            "validation_issues": [dict(row) for row in validation_issues],
-            "unscored_last_24h": summary["unscored_last_24h"],
-            "dead_letters": [
-                {"queue": queue, "count": count}
-                for queue, count in zip(dead_queue_names, dead_counts)
-            ],
-        },
     }
 
 
@@ -453,7 +398,7 @@ async def _query_prometheus_range(
 
 @router.get("/analytics/ml-operations")
 async def get_ml_operations(
-    user: User = Depends(any_reviewer),
+    user: User = Depends(admin_only),
     window_minutes: int = Query(60, ge=15, le=1440),
 ):
     end = time.time()
@@ -600,7 +545,7 @@ async def list_classifications(
 
 @router.get("/manual-review/queue")
 async def list_manual_review_queue(
-    user: User = Depends(any_reviewer),
+    user: User = Depends(analyst_only),
     limit: int = Query(50, ge=1, le=50),
     offset: int = Query(0, ge=0),
 ):

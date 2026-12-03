@@ -62,7 +62,7 @@ async def test_review_and_analytics_return_consistent_dashboard_metrics():
     database = FakeDatabase()
     previous_db = state.db
     state.db = database
-    user = User("analyst1", Role.ANALYST)
+    user = User("lead1", Role.RISK_LEAD)
     try:
         review = await list_cases(user=user, limit=1, offset=0)
         analytics = await list_analytics_transactions(user=user, limit=1, offset=0)
@@ -101,7 +101,7 @@ async def test_analytics_excludes_cases_with_manual_decisions():
     state.db = database
     try:
         result = await list_analytics_transactions(
-            user=User("analyst1", Role.ANALYST), limit=10, offset=0
+            user=User("lead1", Role.RISK_LEAD), limit=10, offset=0
         )
     finally:
         state.db = previous_db
@@ -143,7 +143,7 @@ async def test_analytics_returns_latest_decisions_grouped_by_model_risk():
     state.db = database
     try:
         result = await list_analytics_transactions(
-            user=User("analyst1", Role.ANALYST), limit=10, offset=0
+            user=User("lead1", Role.RISK_LEAD), limit=10, offset=0
         )
     finally:
         state.db = previous_db
@@ -175,7 +175,7 @@ async def test_table_filters_reach_review_analytics_and_decision_history_queries
     database = FakeDatabase()
     previous_db = state.db
     state.db = database
-    user = User("analyst1", Role.ANALYST)
+    user = User("lead1", Role.RISK_LEAD)
     filters = {
         "status": CaseStatus.OPEN,
         "stream": "UNSCORED",
@@ -239,7 +239,7 @@ async def test_received_and_evidence_filters_reach_review_and_analytics_queries(
     previous_db = state.db
     state.db = database
     filters = {
-        "user": User("analyst1", Role.ANALYST),
+        "user": User("lead1", Role.RISK_LEAD),
         "risk_level": RiskLevel.HIGH,
         "status": CaseStatus.OPEN,
         "score_band": "75-100",
@@ -280,7 +280,7 @@ async def test_received_and_evidence_filters_reach_review_and_analytics_queries(
 
 
 @pytest.mark.asyncio
-async def test_dashboard_returns_metrics_decisions_and_signal_health():
+async def test_dashboard_returns_case_metrics_without_system_monitoring_data():
     class DashboardDatabase(FakeDatabase):
         async def rfetchrow(self, sql, *args):
             self.queries.append(("fetchrow", sql, args))
@@ -293,9 +293,6 @@ async def test_dashboard_returns_metrics_decisions_and_signal_health():
                 "high_open_last_hour": 1,
                 "medium_open": 7,
                 "medium_open_last_hour": 2,
-                "unscored_total": 4,
-                "unscored_last_24h": 2,
-                "latency_p95_ms": 120.5,
                 "average_probability": 0.12,
             }
 
@@ -303,38 +300,22 @@ async def test_dashboard_returns_metrics_decisions_and_signal_health():
             self.queries.append(("fetch", sql, args))
             if "GROUP BY c.risk_level, latest.action" in sql:
                 return [{"risk_level": "HIGH", "action": "OUTCOME_CONFIRMED_FRAUD", "decision_count": 3}]
-            if "average_impact" in sql:
-                return [{"feature": "amt", "occurrences": 7, "average_impact": 0.42}]
-            if "validation_errors" in sql:
-                return [{"field": "amt", "message": "Input should be a valid number", "occurrences": 2}]
             return [{"case_id": 1, "risk_level": "HIGH", "calibrated_prob": 0.9}]
-
-    class DashboardRedis:
-        async def llen(self, key):
-            return {"ml_jobs:dead": 1, "case_events:dead": 2, "llm_jobs:dead": 3}[key]
 
     database = DashboardDatabase()
     previous_db = state.db
-    previous_redis = state.redis
     state.db = database
-    state.redis = DashboardRedis()
     try:
         result = await get_dashboard_analytics(user=User("analyst1", Role.ANALYST))
     finally:
         state.db = previous_db
-        state.redis = previous_redis
 
     assert result["summary"]["total_scored"] == 100
-    assert result["summary"]["latency_p95_ms"] == 120.5
     assert result["decision_breakdown"][0]["decision_count"] == 3
     assert result["recent_cases"][0]["case_id"] == 1
-    assert result["signal_health"]["top_features"] == [
-        {"feature": "amt", "occurrences": 7, "average_impact": 0.42}
-    ]
-    assert result["signal_health"]["validation_issues"][0]["field"] == "amt"
-    assert result["signal_health"]["unscored_last_24h"] == 2
-    assert [item["count"] for item in result["signal_health"]["dead_letters"]] == [1, 2, 3]
-    assert len(database.queries) == 5
+    assert "signal_health" not in result
+    assert "latency_p95_ms" not in result["summary"]
+    assert len(database.queries) == 3
     decision_query = next(sql for kind, sql, _ in database.queries if kind == "fetch" and "decision_count" in sql)
     assert "ORDER BY ca.created_at DESC, ca.id DESC" in decision_query
     assert "s.scored_at >= now() - interval '60 minutes'" in database.summary_query
@@ -376,7 +357,7 @@ async def test_ml_operations_queries_prometheus_latency_and_throughput(monkeypat
     monkeypatch.setattr(case_routes, "get_settings", lambda: SimpleNamespace(prometheus_url="http://prometheus.test"))
     monkeypatch.setattr(case_routes.httpx, "AsyncClient", FakeAsyncClient)
 
-    result = await get_ml_operations(user=User("analyst1", Role.ANALYST), window_minutes=60)
+    result = await get_ml_operations(user=User("admin", Role.ADMIN), window_minutes=60)
 
     assert result["window_minutes"] == 60
     assert result["latency_p95_ms"][0]["value"] == 12.5

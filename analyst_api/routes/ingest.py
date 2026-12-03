@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 
 from fraud_common.data_version import normalize_data_version
 from fraud_common.metrics import LABEL_LEAK_DROPPED, LABELS_RECEIVED
-from fraud_common.schemas import JOB_SCORE_TRANSACTION, JobEnvelope, ScoreTransactionPayload
+from fraud_common.schemas import JOB_SCORE_TRANSACTION, JobEnvelope, Role, ScoreTransactionPayload
 
 from ..audit import write_audit
-from ..auth import current_user, require_simulator, simulator_or_admin, simulator_or_user
+from ..auth import require_roles, require_simulator, simulator_or_admin, simulator_or_reviewer
 from ..state import state
 
 router = APIRouter(tags=["ingest"])
@@ -70,7 +70,7 @@ async def ingest_transaction(request: Request):
 async def fault_lab_config():
     return {"enabled": state.settings.enable_fault_lab}
 
-@router.post("/fault-lab/transactions", status_code=202, dependencies=[Depends(current_user)])
+@router.post("/fault-lab/transactions", status_code=202, dependencies=[Depends(require_roles(Role.ADMIN))])
 async def ingest_fault_lab_transaction(request: Request):
     if not state.settings.enable_fault_lab:
         raise HTTPException(404, "Fault Lab is disabled.")
@@ -89,7 +89,7 @@ async def ingest_fault_lab_transaction(request: Request):
     return await _enqueue_transaction(body, request.headers.get("x-request-id"))
 
 
-@router.get("/transactions/{txn_id}/result", dependencies=[Depends(simulator_or_user)])
+@router.get("/transactions/{txn_id}/result", dependencies=[Depends(simulator_or_reviewer)])
 async def get_result(txn_id: str):
     """Hỏi kết quả chấm điểm (bất đồng bộ). 202 nếu chưa xong."""
     row = await state.db.rfetchrow(

@@ -4,7 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -33,6 +33,7 @@ from .state import state
 from .auth import hash_password
 
 BRIEF_FEEDBACK_MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/006_brief_feedback.sql"
+ACCOUNT_MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/007_account_login_history.sql"
 
 
 @asynccontextmanager
@@ -88,6 +89,7 @@ async def lifespan(app: FastAPI):
     ):
         await state.db.wexec(statement)
     await state.db.wexec(BRIEF_FEEDBACK_MIGRATION.read_text(encoding="utf-8"))
+    await state.db.wexec(ACCOUNT_MIGRATION.read_text(encoding="utf-8"))
 
     state.ml_queue = ReliableQueue(state.redis, QUEUE_ML_JOBS)
     state.llm_queue = ReliableQueue(state.redis, QUEUE_LLM_JOBS)
@@ -136,7 +138,28 @@ async def dashboard():
     })
 
 
-@app.get("/healthz")
+@app.get("/livez")
+async def livez():
+    return {"status": "ok"}
+
+
+async def _ready_dependencies():
+    dependencies = await monitoring.dependency_health()
+    if any(check["status"] != "healthy" for check in dependencies.values()):
+        raise HTTPException(status_code=503, detail={
+            "status": "not_ready",
+            "dependencies": dependencies,
+        })
+    return dependencies
+
+
+@app.get("/readyz")
+async def readyz():
+    dependencies = await _ready_dependencies()
+    return {"status": "ready", "dependencies": dependencies}
+
+
+@app.get("/healthz", include_in_schema=False)
 async def healthz():
-    await state.redis.ping()
+    await _ready_dependencies()
     return {"status": "ok"}

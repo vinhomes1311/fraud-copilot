@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#e9e5e0" />
     <title>Fraud Copilot | Risk operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=brief-feedback-merge-1" />
+    <link rel="stylesheet" href="/static/styles.css?v=role-workspaces-1" />
   </head>
   <body>
     <div id="toast" class="toast" role="status"></div>
@@ -58,7 +58,7 @@
               <label>Password<input name="password" type="password" value="analyst123" autocomplete="current-password" required /></label>
               <button class="primary-button wide" type="submit">Sign in <span>→</span></button>
             </form>
-            <button id="auth-switch" class="auth-switch" type="button">Don't have an account? Create account</button>
+            <p class="auth-switch">Accounts are provisioned by an administrator. Contact your administrator if you need access.</p>
             <button id="forgot-password" class="auth-link" type="button">Forgot password?</button>
             <div class="login-divider"><span>or</span></div>
             <button id="google-login" class="google-button" type="button"><span aria-hidden="true">G</span> Continue with Google</button>
@@ -78,17 +78,22 @@
         <div class="brand"><img class="brand-mark small" src="/static/fraud-copilot-logo.png?v=brand-3" alt="" /><span>Fraud <b>Copilot</b></span></div>
         <div class="workspace-label">WORKSPACE</div>
         <nav>
-          <button id="dashboard-nav" class="nav-item active" title="Risk Overview"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><rect x="14" y="14" width="6" height="6" rx="1" /></svg> Risk Overview</button>
-          <button id="analytics-nav" class="nav-item" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
-          <button id="review-nav" class="nav-item" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
-          <button id="classifications-nav" class="nav-item" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
-          <button id="manual-review-nav" class="nav-item" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
-          <button id="fault-lab-nav" class="nav-item hidden" title="Fault Injection">Fault Injection</button>
+          <button id="dashboard-nav" class="nav-item active" data-roles="analyst,risk_lead" title="Risk Overview"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><rect x="14" y="14" width="6" height="6" rx="1" /></svg> Risk Overview</button>
+          <button id="analytics-nav" class="nav-item" data-roles="risk_lead" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
+          <button id="review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
+          <button id="classifications-nav" class="nav-item" data-roles="analyst,risk_lead" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
+          <button id="manual-review-nav" class="nav-item" data-roles="analyst" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
+          <button id="audit-log-nav" class="nav-item" data-roles="risk_lead,admin" title="Audit Log">Audit Log</button>
+          <button id="admin-monitoring-nav" class="nav-item" data-roles="admin" title="System Monitoring">System Monitoring</button>
+          <a id="grafana-nav" class="nav-item" data-roles="admin" href="http://localhost:3000" target="_blank" rel="noopener noreferrer" title="Grafana Monitoring">Grafana Dashboard</a>
+          <button id="accounts-nav" class="nav-item" data-roles="admin" title="Account Management">Accounts</button>
+          <button id="login-history-nav" class="nav-item" data-roles="admin" title="Login History">Login History</button>
+          <button id="fault-lab-nav" class="nav-item hidden" data-roles="admin" title="Fault Injection">Fault Injection</button>
         </nav>
-        <label class="global-search"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="dashboard-search" type="search" placeholder="Tìm mã case hoặc giao dịch..." aria-label="Tìm mã case hoặc giao dịch"><kbd>Enter</kbd></label>
-        <div class="topbar-actions"><span class="live-status"><i></i> Scoring active</span><button id="refresh-button" class="icon-button" title="Refresh"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 0 0-12-4L5 10" /><path d="M4 17v-5h5" /><path d="M5 12a7 7 0 0 0 12 4l2-2" /></svg></button><button id="account-button" class="account-button" type="button" aria-label="Open account profile" aria-haspopup="dialog" aria-controls="profile-dialog"><span class="avatar" id="user-avatar">A</span><span class="user-meta"><b id="user-name">Analyst</b><small id="user-role">Risk Analyst</small></span></button></div>
+        <label class="global-search" data-roles="analyst,risk_lead"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="dashboard-search" type="search" placeholder="Tìm mã case hoặc giao dịch..." aria-label="Tìm mã case hoặc giao dịch"><kbd>Enter</kbd></label>
+        <div class="topbar-actions"><span class="live-status" data-roles="admin"><i></i> Scoring active</span><button id="refresh-button" class="icon-button" title="Refresh"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 0 0-12-4L5 10" /><path d="M4 17v-5h5" /><path d="M5 12a7 7 0 0 0 12 4l2-2" /></svg></button><button id="account-button" class="account-button" type="button" aria-label="Open account profile" aria-haspopup="dialog" aria-controls="profile-dialog"><span class="avatar" id="user-avatar">A</span><span class="user-meta"><b id="user-name">Analyst</b><small id="user-role">Risk Analyst</small></span></button></div>
         <div class="sidebar-bottom">
-          <div class="system-status"><span class="status-dot"></span><div><b>All systems normal</b><small>Updated just now</small></div></div>
+          <div class="system-status" data-roles="admin"><span class="status-dot"></span><div><b>System status unknown</b><small>Open System Monitoring</small></div></div>
           <button id="logout-button" class="logout"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 17 5-5-5-5" /><path d="M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></svg><span>Log out</span></button>
         </div>
       </aside>
@@ -105,41 +110,51 @@
               <article class="dashboard-kpi"><div class="dashboard-kpi-icon red"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4" /><path d="M12 16h.01" /></svg></div><div><small>Open High-Risk Cases</small><strong id="dashboard-high">—</strong><span id="dashboard-high-subtitle">— new cases in the last 60 minutes</span></div></article>
               <article class="dashboard-kpi"><div class="dashboard-kpi-icon amber"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg></div><div><small>Open Medium-Risk Cases</small><strong id="dashboard-medium">—</strong><span id="dashboard-medium-subtitle">— unscored transactions</span></div></article>
               <article class="dashboard-kpi"><div class="dashboard-kpi-icon purple">%</div><div><small>Review Rate</small><strong id="dashboard-review-rate">—</strong><span>Open high- and medium-risk cases / scored transactions</span></div></article>
-              <article class="dashboard-kpi"><div class="dashboard-kpi-icon green"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg></div><div><small>P95 Latency · 60 min</small><strong id="dashboard-latency">—</strong><span>Core processing target: ≤ 500 ms</span></div></article>
-              <article class="dashboard-kpi"><div class="dashboard-kpi-icon teal"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></svg></div><div><small>Recall (Awaiting Labels)</small><strong id="dashboard-recall">—</strong><span>Requires ground-truth labels</span></div></article>
             </div>
             <div class="dashboard-grid">
-              <article class="dashboard-panel dashboard-simulator-panel">
-                <div class="dashboard-panel-heading"><div><h4>Cases per Second</h4><p>Hover over a line point to inspect Low, Medium, and High rates · last 5 minutes</p></div></div>
-                <div id="dashboard-simulator-chart" class="dashboard-simulator-chart" role="status">Waiting for simulator data...</div>
-              </article>
               <article class="dashboard-panel dashboard-ml-decision-panel">
                 <div class="dashboard-panel-heading"><div><h4>Analyst Decisions by Risk Level</h4><p>Decision outcomes grouped by model-predicted risk level.</p></div></div>
                 <div id="dashboard-decision-breakdown" class="decision-breakdown-grid dashboard-decision-breakdown" aria-live="polite"><p class="dashboard-empty">Loading decision data...</p></div>
+              </article>
+              <article class="dashboard-panel dashboard-cases-panel">
+                <div class="dashboard-panel-heading"><div><h4>Flagged Transactions</h4><p>Cases awaiting review, ordered by fraud probability.</p></div><button id="dashboard-view-all" class="text-button">View queue →</button></div>
+                <div id="dashboard-recent-cases" class="dashboard-recent-cases" aria-live="polite"></div>
+              </article>
+            </div>
+          </section>
+          <section id="admin-monitoring-content" class="hidden">
+            <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div><a class="secondary-button" href="http://localhost:3000" target="_blank" rel="noopener noreferrer">Open Grafana dashboard ↗</a></div>
+            <div class="dashboard-grid">
+              <article class="dashboard-panel dashboard-service-health-panel">
+                <div class="dashboard-panel-heading">
+                  <div><h4>System Health</h4><p>Live availability of application services and infrastructure.</p></div>
+                  <span id="dashboard-service-health-status" class="service-health-badge service-health-unknown">Checking</span>
+                </div>
+                <div id="dashboard-service-health" class="service-health-grid" aria-live="polite">
+                  <p class="dashboard-empty">Checking service health...</p>
+                </div>
+                <p id="dashboard-service-health-updated" class="service-health-updated"></p>
+              </article>
+              <article class="dashboard-panel dashboard-simulator-panel">
+                <div class="dashboard-panel-heading"><div><h4>Cases per Second</h4><p>Open cases per second by risk level · last 5 minutes.</p></div></div>
+                <div id="dashboard-simulator-chart" class="dashboard-simulator-chart" role="status">Waiting for simulator data...</div>
+                <div id="admin-simulator-controls" class="admin-simulator-controls"></div>
               </article>
               <article class="dashboard-panel dashboard-ml-operations-panel">
                 <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 60 minutes.</p></div><span class="chart-live-indicator">Prometheus</span></div>
                 <div id="dashboard-ml-operations-chart" class="ml-operations-chart" aria-live="polite"><p class="chart-empty">Loading model metrics...</p></div>
               </article>
               <article class="dashboard-panel dashboard-drift-panel">
-                <div class="dashboard-panel-heading"><div><h4>Data &amp; Score Drift</h4><p>Population Stability Index of the latest scored transactions against the model's validation baseline · refreshes every minute.</p></div><span id="dashboard-drift-status" class="drift-status drift-insufficient_data">—</span></div>
+                <div class="dashboard-panel-heading"><div><h4>Data &amp; Score Drift</h4><p>Population Stability Index against the model validation baseline · refreshes every minute.</p></div><span id="dashboard-drift-status" class="drift-status drift-insufficient_data">—</span></div>
                 <div id="dashboard-drift" class="drift-body" aria-live="polite"><p class="dashboard-empty">Loading drift data...</p></div>
               </article>
               <article class="dashboard-panel dashboard-drift-panel dashboard-performance-panel">
-                <div class="dashboard-panel-heading"><div><h4>Online Detection · Delayed Labels</h4><p>Medium + High routing checked against ground-truth labels that arrive after scoring · refreshes every minute.</p></div><div class="performance-actions"><button id="release-labels" class="secondary-button" title="Release the true labels of the oldest scored transactions that still have none, in time order, until 100 frauds are covered">Send labels · 100 oldest frauds</button><span id="dashboard-performance-status" class="drift-status drift-insufficient_data">—</span></div></div>
+                <div class="dashboard-panel-heading"><div><h4>Online Detection · Delayed Labels</h4><p>Medium + High routing checked against ground-truth labels · refreshes every minute.</p></div><div class="performance-actions"><button id="release-labels" class="secondary-button" title="Release the oldest scored transactions that still need labels">Send labels · 100 oldest frauds</button><span id="dashboard-performance-status" class="drift-status drift-insufficient_data">—</span></div></div>
                 <div id="dashboard-performance" class="drift-body" aria-live="polite"><p class="dashboard-empty">Loading label data...</p></div>
-              </article>
-              <article class="dashboard-panel dashboard-cases-panel">
-                <div class="dashboard-panel-heading"><div><h4>Flagged Transactions</h4><p>Cases awaiting review, ordered by fraud probability.</p></div><button id="dashboard-view-all" class="text-button">View queue →</button></div>
-                <div id="dashboard-recent-cases" class="dashboard-recent-cases" aria-live="polite"></div>
               </article>
               <article class="dashboard-panel dashboard-signal-health-panel">
                 <header class="signal-health-header">
-                  <div>
-                    <p class="signal-health-eyebrow">LAST 24 HOURS</p>
-                    <h4>Pipeline Overview</h4>
-                    <p>Model signals, input quality, and queues that need attention.</p>
-                  </div>
+                  <div><p class="signal-health-eyebrow">LAST 24 HOURS</p><h4>Pipeline Overview</h4><p>Model signals, input quality, and queues that need attention.</p></div>
                   <span class="signal-health-live"><i></i> Live</span>
                 </header>
                 <div id="dashboard-signal-health" class="signal-health-grid" aria-live="polite">
@@ -157,7 +172,47 @@
                   </section>
                 </div>
               </article>
+              <article class="dashboard-panel admin-queue-panel">
+                <div class="dashboard-panel-heading"><div><h4>Processing Queues</h4><p>Current waiting jobs by worker.</p></div></div>
+                <div class="admin-queue-stats">
+                  <div><small>Scoring</small><strong id="admin-queue-ml">—</strong></div>
+                  <div><small>Brief generation</small><strong id="admin-queue-llm">—</strong></div>
+                  <div><small>Case events</small><strong id="admin-queue-events">—</strong></div>
+                </div>
+              </article>
             </div>
+          </section>
+          <section id="accounts-content" class="hidden">
+            <div class="section-heading"><div><h3>Account Management</h3><p>Create user accounts, assign roles, and lock or unlock access.</p></div></div>
+            <form id="account-create-form" class="queue-card account-create-form">
+              <label>Username<input name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,49}" required /></label>
+              <label>Display name<input name="display_name" maxlength="100" required /></label>
+              <label>Email (optional)<input name="email" type="email" maxlength="254" /></label>
+              <label>Role<select name="role" required><option value="analyst">Analyst</option><option value="risk_lead">Risk Lead</option><option value="admin">Admin</option></select></label>
+              <label>Initial password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required /></label>
+              <div class="account-form-footer">
+                <p class="account-form-note">Share the initial password with the user through a secure channel.</p>
+                <button class="primary-button" type="submit">Create account</button>
+              </div>
+            </form>
+            <section class="queue-card">
+              <div class="toolbar"><label class="search-wrap"><input id="account-search" type="search" placeholder="Search username, name, or email..." /></label></div>
+              <div class="table-wrap"><table><thead><tr><th>Username</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Created</th><th>Action</th></tr></thead><tbody id="accounts-body"><tr><td colspan="7" class="loading">Loading accounts...</td></tr></tbody></table></div>
+            </section>
+          </section>
+          <section id="login-history-content" class="hidden">
+            <div class="section-heading"><div><h3>Login History</h3><p>Successful and failed password sign-ins, without recording IP addresses or user agents.</p></div></div>
+            <section class="queue-card">
+              <div class="toolbar"><label class="search-wrap"><input id="login-history-search" type="search" placeholder="Filter by username..." /></label></div>
+              <div class="table-wrap"><table><thead><tr><th>Username</th><th>Role</th><th>Result</th><th>Time</th></tr></thead><tbody id="login-history-body"><tr><td colspan="4" class="loading">Loading login history...</td></tr></tbody></table></div>
+            </section>
+          </section>
+          <section id="audit-log-content" class="hidden">
+            <div class="section-heading"><div><h3>Audit Log</h3><p>Recorded case and administrative actions.</p></div></div>
+            <section class="queue-card">
+              <div class="toolbar"><label class="search-wrap"><input id="audit-log-search" type="search" placeholder="Search actor, event, or entity..." /></label></div>
+              <div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Event</th><th>Entity</th><th>Details</th></tr></thead><tbody id="audit-log-body"><tr><td colspan="5" class="loading">Loading audit log...</td></tr></tbody></table></div>
+            </section>
           </section>
           <section id="manual-review-content" class="manual-review-content hidden">
             <div class="section-heading"><div><h3>Manual Review</h3><p>Inspect transactions that could not be scored and create a review case.</p></div></div>
@@ -376,6 +431,6 @@
       <div id="detail-content" class="detail-page-content"></div>
     </aside>
     <script src="/static/risk-review.js?v=probability-display-1"></script>
-    <script src="/static/app.js?v=brief-feedback-merge-1"></script>
+    <script src="/static/app.js?v=role-workspaces-1"></script>
   </body>
 </html>

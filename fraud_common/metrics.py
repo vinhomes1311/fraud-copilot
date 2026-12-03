@@ -12,6 +12,8 @@ INVALID_TXN = Counter("fraud_invalid_transactions_total", "Giao dịch không h�
 LABEL_LEAK_DROPPED = Counter("fraud_label_leak_dropped_total", "Payload có is_fraud bị loại bỏ")
 BRIEFS = Counter("fraud_briefs_total", "Kết quả tạo brief", ["status"])
 BREAKER_STATE = Gauge("fraud_llm_breaker_open", "1 nếu circuit breaker LLM đang mở")
+DEPENDENCY_UP = Gauge(
+    "fraud_dependency_up", "1 nếu dependency sẵn sàng", ["dependency"])
 # Drift monitoring (FR-10): refreshed by the Analyst API from recent scoring results.
 FEATURE_PSI = Gauge("fraud_feature_psi", "PSI of a model feature vs the training baseline", ["feature"])
 SCORE_PSI = Gauge("fraud_score_psi", "PSI of the calibrated score vs the validation baseline")

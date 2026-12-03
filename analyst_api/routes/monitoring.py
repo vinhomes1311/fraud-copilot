@@ -14,30 +14,220 @@ import asyncio
 import json
 import logging
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from fraud_common.config import get_settings
 from fraud_common.drift import evaluate_drift
 from fraud_common.metrics import (
-    DRIFT_ALERT, FEATURE_PSI, LABEL_COVERAGE, LABELLED_FRAUDS, ONLINE_PRECISION, ONLINE_RECALL,
-    SCORE_PSI, UNSCORED_RATE,
+    DEPENDENCY_UP, DRIFT_ALERT, FEATURE_PSI, LABEL_COVERAGE, LABELLED_FRAUDS, ONLINE_PRECISION,
+    ONLINE_RECALL, SCORE_PSI, UNSCORED_RATE,
 )
 from fraud_common.performance import evaluate_performance
+from fraud_common.queues import QUEUE_CASE_EVENTS, QUEUE_LLM_JOBS, QUEUE_ML_JOBS
 from fraud_common.schemas import Role, ScoringStatus
 
 from ..auth import User, require_roles
 from ..state import state
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
-monitor_reader = require_roles(Role.ANALYST, Role.RISK_LEAD, Role.ADMIN)
+monitor_reader = require_roles(Role.ADMIN)
 log = logging.getLogger(__name__)
 
 DEFAULT_WINDOW = 5000
 PERFORMANCE_WINDOW = 50000   # most recent labelled transactions; ~200 frauds at Sparkov's rate
+PROMETHEUS_JOBS = {
+    "analyst-api": "Analyst API",
+    "scoring-worker": "Scoring worker",
+    "llm-worker": "LLM worker",
+}
+DEPENDENCY_LABELS = {"postgres": "PostgreSQL", "redis": "Redis"}
 _baseline_cache: dict[str, Any] = {"key": None, "value": None}
+for dependency in DEPENDENCY_LABELS:
+    DEPENDENCY_UP.labels(dependency).set(0)
+
+
+async def dependency_health() -> dict[str, dict[str, str]]:
+    async def check_redis() -> None:
+        if state.redis is None:
+            raise RuntimeError("Redis client is not initialized")
+        await asyncio.wait_for(state.redis.ping(), timeout=2)
+
+    async def check_database() -> None:
+        if state.db is None:
+            raise RuntimeError("Database client is not initialized")
+        await asyncio.wait_for(state.db.ping(), timeout=2)
+
+    checks = await asyncio.gather(check_database(), check_redis(), return_exceptions=True)
+    result: dict[str, dict[str, str]] = {}
+    for name, check in zip(("postgres", "redis"), checks):
+        if check is None:
+            DEPENDENCY_UP.labels(name).set(1)
+            result[name] = {"status": "healthy"}
+            continue
+        if isinstance(check, Exception):
+            DEPENDENCY_UP.labels(name).set(0)
+            log.warning("dependency_health_check_failed", extra={"ctx": {
+                "dependency": name, "error_type": type(check).__name__}})
+            result[name] = {"status": "unhealthy"}
+        else:
+            raise check
+    return result
+
+
+def target_health(job: str, targets: list[bool]) -> dict[str, Any]:
+    healthy = sum(targets)
+    total = len(targets)
+    if not total:
+        status = "unknown"
+    elif healthy == total:
+        status = "healthy"
+    elif healthy:
+        status = "degraded"
+    else:
+        status = "unhealthy"
+    return {
+        "name": job,
+        "label": PROMETHEUS_JOBS[job],
+        "status": status,
+        "instances_up": healthy,
+        "instances_total": total,
+    }
+
+
+async def prometheus_service_health() -> list[dict[str, Any]]:
+    settings = get_settings()
+    url = f"{settings.prometheus_url.rstrip('/')}/api/v1/query"
+    query = 'up{job=~"analyst-api|scoring-worker|llm-worker"}'
+    async with httpx.AsyncClient(timeout=2) as client:
+        response = await client.get(url, params={"query": query})
+        response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        raise ValueError("Prometheus returned an unsuccessful query")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("Prometheus returned an invalid query result")
+    rows = data.get("result")
+    if not isinstance(rows, list):
+        raise ValueError("Prometheus returned an invalid query result")
+
+    targets: dict[str, list[bool]] = {job: [] for job in PROMETHEUS_JOBS}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Prometheus returned an invalid target")
+        metric = row.get("metric", {})
+        value = row.get("value")
+        if not isinstance(metric, dict) or not isinstance(value, list) or len(value) < 2:
+            raise ValueError("Prometheus returned an invalid target")
+        job = metric.get("job")
+        if job not in targets:
+            continue
+        try:
+            targets[job].append(float(value[1]) == 1)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Prometheus returned a non-numeric target status") from exc
+    return [target_health(job, targets[job]) for job in PROMETHEUS_JOBS]
+
+
+def overall_service_status(services: list[dict[str, Any]]) -> str:
+    statuses = {service["status"] for service in services}
+    if statuses.intersection({"unhealthy", "degraded"}):
+        return "degraded"
+    if "unknown" in statuses:
+        return "unknown"
+    return "healthy"
+
+
+@router.get("/services")
+async def get_service_health(_: User = Depends(monitor_reader)):
+    dependencies = await dependency_health()
+    try:
+        workers = await prometheus_service_health()
+        prometheus_status = "healthy"
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        log.warning("prometheus_service_health_unavailable", extra={"ctx": {
+            "error_type": type(exc).__name__}})
+        workers = [target_health(job, []) for job in PROMETHEUS_JOBS]
+        prometheus_status = "unknown"
+
+    services = [
+        {"name": name, "label": DEPENDENCY_LABELS[name], **details}
+        for name, details in dependencies.items()
+    ]
+    services.extend(workers)
+    services.append({
+        "name": "prometheus",
+        "label": "Prometheus",
+        "status": prometheus_status,
+    })
+    return {
+        "status": overall_service_status(services),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "services": services,
+    }
+
+
+@router.get("/pipeline")
+async def get_pipeline_overview(_: User = Depends(monitor_reader)):
+    top_features = await state.db.rfetch(
+        """SELECT item.data->>'feature' AS feature,
+                  count(*)::int AS occurrences,
+                  coalesce(avg(abs((item.data->>'contribution')::double precision)), 0)::double precision
+                      AS average_impact
+           FROM scoring_results s
+           CROSS JOIN LATERAL jsonb_array_elements(
+               CASE WHEN jsonb_typeof(s.explanations) = 'array'
+                    THEN s.explanations ELSE '[]'::jsonb END
+           ) AS item(data)
+           WHERE s.status = 'SCORED'
+             AND s.scored_at >= now() - interval '24 hours'
+             AND item.data->>'feature' IS NOT NULL
+             AND item.data->>'feature' <> 'model_probability'
+             AND item.data->>'contribution' IS NOT NULL
+           GROUP BY item.data->>'feature'
+           ORDER BY occurrences DESC, average_impact DESC
+           LIMIT 5"""
+    )
+    validation_issues = await state.db.rfetch(
+        """SELECT item.issue->>'field' AS field, item.issue->>'msg' AS message,
+                  count(*)::int AS occurrences
+           FROM scoring_results s
+           CROSS JOIN LATERAL jsonb_array_elements(
+               CASE WHEN jsonb_typeof(s.validation_errors) = 'array'
+                    THEN s.validation_errors ELSE '[]'::jsonb END
+           ) AS item(issue)
+           WHERE s.status <> 'SCORED'
+             AND s.scored_at >= now() - interval '24 hours'
+             AND item.issue->>'field' IS NOT NULL
+           GROUP BY item.issue->>'field', item.issue->>'msg'
+           ORDER BY occurrences DESC, field
+           LIMIT 5"""
+    )
+    unscored = await state.db.rfetchval(
+        """SELECT count(*) FROM scoring_results
+           WHERE status <> 'SCORED' AND scored_at >= now() - interval '24 hours'"""
+    )
+    dead_queue_names = (QUEUE_ML_JOBS, QUEUE_CASE_EVENTS, QUEUE_LLM_JOBS)
+    if state.redis is None:
+        raise HTTPException(status_code=503, detail="Redis is unavailable")
+    dead_counts = await asyncio.gather(
+        *(state.redis.llen(f"{queue}:dead") for queue in dead_queue_names)
+    )
+    return {
+        "window_hours": 24,
+        "top_features": [dict(row) for row in top_features],
+        "validation_issues": [dict(row) for row in validation_issues],
+        "unscored_last_24h": int(unscored or 0),
+        "dead_letters": [
+            {"queue": queue, "count": count}
+            for queue, count in zip(dead_queue_names, dead_counts)
+        ],
+    }
 
 
 def lineage_path() -> Path:

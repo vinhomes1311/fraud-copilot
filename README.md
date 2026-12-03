@@ -170,14 +170,15 @@ và [tài liệu adapter](docs/llm/api-adapter.md) để xử lý lỗi API.
 
 ## Dashboard
 
-Dashboard được serve bởi Analyst API tại `/`. Sau khi đăng nhập, trang Dashboard
-giám sát hiển thị tổng giao dịch đã chấm điểm, case High/Medium đang mở, tỉ lệ
-cần review, p95 latency, biểu đồ quyết định theo nhóm rủi ro ML và biểu đồ
-latency/throughput inference 60 phút lấy từ Prometheus, tốc độ mục tiêu và số
-case mới thực tế mỗi giây của simulator (lịch sử tối đa 5 phút), cùng các case ưu tiên.
-Các chỉ số giao dịch lấy từ PostgreSQL; Recall hiển thị chưa có nhãn ground
-truth. Thanh tìm kiếm chuyển tới hàng đợi để tìm case/giao dịch; mục Simulator
-mở điều khiển simulator trong hàng đợi xét duyệt.
+Dashboard được serve bởi Analyst API tại `/`. Giao diện được phân theo role:
+
+- **Analyst:** tổng quan case, review queue, lịch sử quyết định và manual review.
+- **Risk Lead:** review queue, Risk Analytics, lịch sử quyết định và audit log để
+  xử lý case escalated.
+- **Admin:** System Monitoring, Fault Injection, quản lý tài khoản và lịch sử đăng nhập.
+
+Các biểu đồ drift, hiệu năng model, hàng đợi và trạng thái service chỉ hiển thị
+cho Admin. Analyst và Risk Lead chỉ dùng các màn hình nghiệp vụ của họ.
 
 Trang Review queue hỗ trợ:
 
@@ -214,12 +215,11 @@ Tài khoản demo:
 | `admin` | `admin123` | Admin |
 
 Người dùng mới có thể đăng ký trực tiếp trên màn hình đăng nhập hoặc gọi
-`POST /api/v1/auth/register` chỉ với `username` và `password`. Tài khoản được
-lưu vào PostgreSQL ở vai trò Analyst, mật khẩu được lưu dưới dạng hash scrypt
-và đăng nhập ngay sau khi tạo; không cần email hay Gmail.
-Màn hình cũng hỗ trợ gửi email đặt lại mật khẩu cho tài khoản có email và nút
-Google OAuth. Để bật các luồng email/Google, cấu hình `SMTP_*` và `GOOGLE_*`
-trong `.env`; secret không được đưa vào source code.
+Tự đăng ký công khai đã tắt. Admin tạo tài khoản, chọn role và đặt mật khẩu ban
+đầu trong mục **Accounts**; email là tùy chọn. Tài khoản cần được cấp qua kênh
+an toàn. Nếu bật SMTP, người dùng có email có thể tự đặt lại mật khẩu; Google
+OAuth chỉ đăng nhập cho tài khoản đã được Admin tạo trước. Cấu hình `SMTP_*`
+và `GOOGLE_*` trong `.env`; không đưa secret vào source code.
 
 Lưu `access_token` từ response rồi dùng header `Authorization: Bearer <token>`.
 Các mật khẩu trên chỉ dành cho demo; production cần thay bằng user store và
@@ -230,18 +230,20 @@ mật khẩu đã hash.
 | Method | Path | Quyền | Mô tả |
 |---|---|---|---|
 | `POST` | `/api/v1/auth/login` | Public | Đăng nhập, nhận JWT |
-| `POST` | `/api/v1/auth/register` | Public | Tạo tài khoản Analyst và nhận JWT |
+| `POST` | `/api/v1/auth/register` | Disabled | Luôn trả HTTP 403; tài khoản do Admin tạo |
 | `GET` | `/api/v1/auth/verify` | Public | Xác thực email |
 | `POST` | `/api/v1/auth/forgot-password` | Public | Gửi email đặt lại mật khẩu |
 | `POST` | `/api/v1/auth/reset-password` | Public | Đặt mật khẩu mới bằng token |
 | `GET` | `/api/v1/auth/google` | Public | Bắt đầu Google OAuth |
 | `POST` | `/api/v1/transactions` | `X-API-Key` | Queue giao dịch để chấm điểm |
-| `GET` | `/api/v1/transactions/{txn_id}/result` | API key hoặc JWT | Lấy kết quả bất đồng bộ |
+| `GET` | `/api/v1/transactions/{txn_id}/result` | Simulator API key, Analyst, Risk Lead | Lấy kết quả bất đồng bộ |
 | `GET` | `/api/v1/cases` | Analyst, Risk Lead | Review queue, High trước |
+| `GET` | `/api/v1/cases/analytics/transactions` | Risk Lead | Risk Analytics |
 | `GET` | `/api/v1/cases/classifications` | Analyst, Risk Lead | Giao dịch đã được analyst phân loại/chuyển tiếp; hỗ trợ `decision`, `search`, `limit`, `offset` |
 | `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | Ghi nhận hoặc phân loại lại gian lận/an toàn/chưa đủ bằng chứng; lưu lịch sử |
 | `GET` | `/api/v1/cases/{case_id}` | Analyst, Risk Lead | Chi tiết case và lịch sử thao tác |
-| `GET` | `/api/v1/cases/analytics/ml-operations` | Analyst, Risk Lead | p95 inference latency và throughput từ Prometheus |
+| `GET` | `/api/v1/cases/analytics/ml-operations` | Admin | p95 inference latency và throughput từ Prometheus |
+| `GET` | `/api/v1/cases/manual-review/queue` | Analyst | Hàng đợi giao dịch chưa chấm điểm |
 | `POST` | `/api/v1/cases/manual` | Analyst, Risk Lead | Tạo case thủ công cho giao dịch LOW/unscored |
 | `POST` | `/api/v1/cases/{case_id}/actions` | Analyst | `NOTE`, `NEEDS_MORE_INFO`, `CONFIRM_SIMULATED`, `ESCALATE` |
 | `POST` | `/api/v1/cases/{case_id}/notes` | Analyst, Risk Lead | Thêm note append-only |
@@ -251,6 +253,12 @@ mật khẩu đã hash.
 | `PUT` | `/api/v1/cases/{case_id}/brief/feedback` | Analyst, Risk Lead | Lưu/cập nhật đánh giá hữu ích và ghi chú tùy chọn cho brief |
 | `GET` / `PUT` | `/api/v1/admin/threshold-config` | Admin | Đọc/cập nhật ngưỡng risk có version |
 | `GET` | `/api/v1/admin/queues` | Admin | Độ sâu các queue |
+| `GET` / `POST` | `/api/v1/admin/users` | Admin | Tìm tài khoản hoặc tạo user với role và mật khẩu ban đầu |
+| `PATCH` | `/api/v1/admin/users/{user_id}/status` | Admin | Khóa/mở khóa tài khoản; token bị khóa mất hiệu lực ngay |
+| `GET` | `/api/v1/admin/login-history` | Admin | Lịch sử đăng nhập thành công/thất bại; không lưu IP/UA |
+| `GET` | `/api/v1/admin/audit-log` | Risk Lead, Admin | Tìm lịch sử thao tác đã ghi audit |
+| `GET` | `/api/v1/monitoring/{services,pipeline,drift,performance}` | Admin | Trạng thái service, pipeline và chất lượng model |
+| `GET` / `PUT` / `DELETE` | `/api/v1/admin/fault-injection` | Admin hoặc Simulator API key | Xem, sửa hoặc reset cấu hình tiêm lỗi |
 | `GET` | `/healthz` | Public | Health check |
 | `GET` | `/metrics` | Internal | Prometheus metrics |
 
@@ -342,7 +350,7 @@ python -m simulator.replay --csv data/fraudTest.csv --limit 2000 --label-delay-s
 python -m simulator.labels --labels data/labels.csv
 ```
 
-Trên web, panel "Online Detection · Delayed Labels" của Dashboard có nút **Send
+Trên web, panel "Online Detection · Delayed Labels" trong System Monitoring có nút **Send
 labels · 100 oldest frauds** (`POST /api/v1/demo/labels`). Mỗi lần bấm, hệ thống
 lấy nhãn thật trong `fraudTest.csv` cho các giao dịch của simulator trên web đã
 được chấm điểm mà chưa có nhãn, **cũ nhất trước** theo thời gian giao dịch, cho tới
@@ -351,7 +359,7 @@ không thì không đếm được báo nhầm. Với tỉ lệ gian lận kho�
 ứng với khoảng 25.000 giao dịch; nếu chưa đủ thì gán nhãn hết phần đang chờ.
 Nút Reset xoá luôn nhãn của giao dịch simulator.
 
-`GET /api/v1/monitoring/performance?window=50000` lấy tối đa 50.000 giao dịch đã
+`GET /api/v1/monitoring/performance?window=50000` (Admin) lấy tối đa 50.000 giao dịch đã
 có nhãn được chấm gần nhất (nhãn thường về giao dịch cũ trước, nên không xét giao
 dịch mới nhất) và trả về recall/precision của nhóm Medium+High, số gian lận bị
 xếp Low, tỉ lệ đã có nhãn và độ trễ nhãn (p50/p95). Giao dịch chưa có nhãn được
@@ -422,14 +430,19 @@ LLM_PROVIDER=stub LLM_STUB_FAIL_RATE=0.5 docker compose up -d --build
 
 ## Observability
 
-- `GET /healthz`: kiểm tra API còn kết nối Redis.
+- `GET /livez`: kiểm tra tiến trình API còn hoạt động; `GET /readyz` (và alias `/healthz`) xác nhận API truy cập được PostgreSQL và Redis.
 - Prometheus scrape Analyst API tại `/metrics/`.
 - Worker expose metrics ở `METRICS_PORT` (`9101` cho scoring, `9102` cho LLM).
-- Analytics hiển thị phân bổ quyết định theo risk level và xu hướng inference p95/RPS trong 60 phút; API truy vấn Prometheus qua `PROMETHEUS_URL`.
+- Admin có dashboard Grafana tại <http://localhost:3000> với các panel Prometheus về scrape health, throughput, độ trễ scoring/pipeline, queue depth, drift và online detection quality. Grafana có thông tin đăng nhập riêng (`GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`), không dùng chung tài khoản ứng dụng.
+- Trang Admin System Monitoring trong ứng dụng vẫn giữ để xem nhanh trạng thái API, scoring/LLM worker, PostgreSQL, Redis, Prometheus, hàng đợi, drift và xu hướng inference p95/RPS. Prometheus cảnh báo khi API/worker mất scrape hoặc API không kết nối được PostgreSQL/Redis.
+- Risk Lead xem Risk Analytics theo nghiệp vụ; các biểu đồ vận hành và monitoring chỉ dành cho Admin.
 - `X-Request-Id` được truyền thành `trace_id` qua queue, log và audit record.
 - Redis queue có thống kê `ready`, `processing`, `dead` qua endpoint admin.
 
-Prometheus mở tại <http://localhost:9090> khi chạy compose dev.
+Prometheus mở tại <http://localhost:9090> và Grafana tại <http://localhost:3000>
+khi chạy Compose; cả hai cổng chỉ bind vào localhost. Grafana dùng dashboard và
+datasource provision sẵn trong `grafana/`; đổi mật khẩu quản trị bằng
+`GRAFANA_ADMIN_PASSWORD` trong `.env` trước khi chia sẻ môi trường.
 
 ### Giám sát drift (FR-10)
 
@@ -439,12 +452,12 @@ theo tỉ lệ) và của xác suất đã calibrate trên **validation split**,
 review kỳ vọng. Các trường lịch (tháng, ngày, thứ, cuối tuần) và `merchant` không
 được giám sát vì cửa sổ ngắn luôn chỉ chứa vài ngày.
 
-- `GET /api/v1/monitoring/drift?window=5000` (analyst, risk lead, admin) so sánh
+- `GET /api/v1/monitoring/drift?window=5000` (Admin) so sánh
   `window` kết quả scoring mới nhất với baseline bằng PSI:
   `< 0.10` ổn định, `0.10–0.25` lệch vừa, `≥ 0.25` lệch đáng kể (cần ≥ 200 dòng).
   Phân bố score và tỉ lệ review chỉ dùng các dòng của đúng `model_version` đó.
   Response có thêm chất lượng dữ liệu: tỉ lệ unscored và lỗi theo trường.
-- Dashboard **Risk Overview** có panel *Data & Score Drift* (làm mới mỗi phút).
+- Admin **System Monitoring** có panel *Data & Score Drift* (làm mới mỗi phút).
 - Analyst API cập nhật `fraud_feature_psi{feature}`, `fraud_score_psi`,
   `fraud_drift_alert`, `fraud_unscored_rate` mỗi `DRIFT_MONITOR_INTERVAL_S`;
   [`prometheus/alerts.yml`](prometheus/alerts.yml) cảnh báo khi PSI ≥ 0.25,
