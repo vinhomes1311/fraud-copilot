@@ -115,6 +115,8 @@ services:
       SERVICE_NAME: llm-worker
       METRICS_PORT: "9102"
       LLM_PROVIDER: ${LLM_PROVIDER:-stub}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
       LLM_API_BASE_URL: ${LLM_API_BASE_URL:-https://api.openai.com/v1}
       LLM_API_MODEL: ${LLM_API_MODEL:-gpt-5.4-mini}
       LLM_API_KEY: ${LLM_API_KEY:-}

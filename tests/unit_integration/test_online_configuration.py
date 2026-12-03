@@ -17,6 +17,12 @@ from llm_worker.smoke_test import check
 
 
 def test_dotenv_loads_before_settings_and_shell_takes_precedence(tmp_path):
+    coverage_active = any(
+        key.upper().startswith("COV_CORE") or key.upper().startswith("COVERAGE")
+        for key in os.environ
+    )
+    if sys.platform == "win32" and coverage_active:
+        pytest.skip("Coverage subprocess instrumentation is unstable on this Windows/Python build")
     package = tmp_path / 'fraud_common'
     package.mkdir()
     source = Path(__file__).resolve().parents[2] / 'fraud_common/config.py'
@@ -29,13 +35,18 @@ def test_dotenv_loads_before_settings_and_shell_takes_precedence(tmp_path):
         "s.validate_llm_timeouts(); print(s.llm_provider, os.environ['LLM_API_MODEL'])"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith('LLM_')}
+    env = {key: value for key, value in env.items()
+           if not key.upper().startswith("COV_CORE")
+           and not key.upper().startswith("COVERAGE")}
     result = subprocess.run([sys.executable, '-B', '-c', code, str(package / 'config.py')],
-                            env=env, cwd=tmp_path, text=True, capture_output=True, check=True)
+                            env=env, cwd=tmp_path, text=True, capture_output=True,
+                            check=True, close_fds=False)
     assert result.stdout.strip() == 'api from-dotenv'
     env['LLM_PROVIDER'] = 'stub'
     env['LLM_API_MODEL'] = 'from-shell'
     result = subprocess.run([sys.executable, '-B', '-c', code, str(package / 'config.py')],
-                            env=env, cwd=tmp_path, text=True, capture_output=True, check=True)
+                            env=env, cwd=tmp_path, text=True, capture_output=True,
+                            check=True, close_fds=False)
     assert result.stdout.strip() == 'stub from-shell'
 
 

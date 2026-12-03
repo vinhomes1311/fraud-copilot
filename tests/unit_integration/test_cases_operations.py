@@ -27,6 +27,7 @@ from analyst_api.auth import User
 from analyst_api.routes.cases import (
     ActionRequest,
     AssignmentRequest,
+    BriefFeedbackRequest,
     ManualCaseRequest,
     OutcomeRequest,
     ResolveRequest,
@@ -40,6 +41,7 @@ from analyst_api.routes.cases import (
     regenerate_brief,
     resolve_case,
     set_case_outcome,
+    save_brief_feedback,
 )
 from analyst_api.state import state
 from fraud_common.schemas import (
@@ -175,14 +177,21 @@ async def test_get_case_success_and_not_found():
 
     try:
         # 1. Case found
-        db.rfetchrow_handler = lambda sql, cid, reviewer: {
-            "case_id": cid, "txn_id": "txn_100", "status": "OPEN", "risk_level": "HIGH",
-            "assigned_to": "analyst_jane", "created_at": None, "updated_at": None,
-            "transaction": {"amt": 500}, "raw_model_score": 0.9, "calibrated_prob": 0.88,
-            "model_version": "v1", "threshold_config_version": 1, "features": {}, "explanations": [],
-            "brief_status": "READY", "brief": "Suspicious", "citations": [], "brief_attempts": 1, "last_error": None,
-        }
-        db.rfetch_handler = lambda sql, cid: [
+        def case_row(sql, *args):
+            assert args == (100, "analyst_jane")
+            assert "brief_feedback" in sql
+            return {
+                "case_id": 100, "txn_id": "txn_100", "status": "OPEN", "risk_level": "HIGH",
+                "assigned_to": "analyst_jane", "created_at": None, "updated_at": None,
+                "transaction": {"amt": 500}, "raw_model_score": 0.9, "calibrated_prob": 0.88,
+                "model_version": "v1", "threshold_config_version": 1, "features": {}, "explanations": [],
+                "brief_status": "READY", "brief": "Suspicious", "citations": [], "brief_attempts": 1,
+                "last_error": None, "brief_feedback_version": "generation-100",
+                "brief_feedback": {"useful": False, "note": "Needs clarification"},
+            }
+
+        db.rfetchrow_handler = case_row
+        db.rfetch_handler = lambda sql, *args: [
             {"actor": "analyst_jane", "role": "analyst", "action": "NOTE", "note": "Checked card", "created_at": None}
         ]
 
@@ -190,13 +199,76 @@ async def test_get_case_success_and_not_found():
         assert case_res["case_id"] == 100
         assert case_res["txn_id"] == "txn_100"
         assert len(case_res["actions"]) == 1
+        assert case_res["brief_feedback"] == {"useful": False, "note": "Needs clarification"}
 
         # 2. Case not found -> 404
-        db.rfetchrow_handler = lambda sql, cid, reviewer: None
+        db.rfetchrow_handler = lambda sql, *args: None
         with pytest.raises(HTTPException) as exc_info:
             await get_case(case_id=999, user=analyst)
         assert exc_info.value.status_code == 404
         assert "Không tìm thấy case" in exc_info.value.detail
+    finally:
+        state.db = prev_db
+
+
+@pytest.mark.asyncio
+async def test_save_brief_feedback_saves_and_rejects_stale_version():
+    db = MockCasesDb()
+    conn = MockTxConn()
+    db.tx_conn = conn
+    conn.fetchval_handler = lambda sql, *args: "generation-1"
+    prev_db = state.db
+    state.db = db
+    analyst = User(username="analyst_jane", role=Role.ANALYST)
+    request = make_dummy_request()
+    try:
+        saved = await save_brief_feedback(
+            case_id=100,
+            body=BriefFeedbackRequest(
+                brief_version="generation-1", useful=False, note="  Add transaction history  ",
+            ),
+            request=request,
+            user=analyst,
+        )
+        assert saved == {"useful": False, "note": "Add transaction history"}
+        feedback_insert = next(
+            args for sql, args in conn.execute_calls if "INSERT INTO brief_feedback" in sql
+        )
+        assert feedback_insert == (
+            100, "generation-1", "analyst_jane", False, "Add transaction history"
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await save_brief_feedback(
+                case_id=100,
+                body=BriefFeedbackRequest(brief_version="old-generation", useful=True),
+                request=request,
+                user=analyst,
+            )
+        assert exc_info.value.status_code == 409
+        assert sum("INSERT INTO brief_feedback" in sql for sql, _ in conn.execute_calls) == 1
+    finally:
+        state.db = prev_db
+
+
+@pytest.mark.asyncio
+async def test_brief_feedback_rejects_missing_case():
+    db = MockCasesDb()
+    conn = MockTxConn()
+    db.tx_conn = conn
+    conn.fetchval_handler = lambda sql, *args: None
+    prev_db = state.db
+    state.db = db
+    analyst = User(username="analyst_jane", role=Role.ANALYST)
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await save_brief_feedback(
+                case_id=100,
+                body=BriefFeedbackRequest(brief_version="generation-1", useful=False),
+                request=make_dummy_request(),
+                user=analyst,
+            )
+        assert exc_info.value.status_code == 404
     finally:
         state.db = prev_db
 

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 from fraud_common.faults import InjectedFault
 from fraud_common.schemas import JobEnvelope, BriefContent
+from fraud_common.resilience import CircuitBreaker
 from fraud_common.worker import NonRetryableError
 from llm_worker.llm_client import LLMResult
 from llm_worker.processor import BriefProcessor, CaseNotReady
@@ -135,6 +136,38 @@ class ProcessorTests(unittest.IsolatedAsyncioTestCase):
         args = self.db.wexec.await_args.args
         self.assertEqual(args[2], "FAILED_TIMEOUT")
         self.assertEqual(args[3]["source"], "rule_based")
+
+    async def test_circuit_breaker_open_uses_terminal_rule_fallback(self):
+        self.processor.breaker = CircuitBreaker(failure_threshold=1, reset_after_s=60)
+        self.processor.llm.generate.side_effect = TimeoutError("provider timeout")
+        with self.assertRaises(TimeoutError):
+            await self.processor.handle(self.env)
+        self.assertTrue(self.processor.breaker.is_open)
+
+        await self.processor.handle_dead(
+            self.env,
+            "CircuitOpenError: provider response SECRET-KEY PRIVATE-CANARY",
+        )
+        args = self.db.wexec.await_args.args
+        self.assertEqual(args[2], "FAILED_TIMEOUT")
+        self.assertEqual(args[6], "circuit_breaker_open")
+        self.assertNotIn("SECRET", args[6])
+        self.assertNotIn("PRIVATE", args[6])
+
+    async def test_handle_dead_sanitizes_provider_and_connection_errors(self):
+        cases = [
+            ("LLM API HTTP 429 credit_balance_exhausted SECRET-KEY", "provider_quota_or_rate_limit"),
+            ("ConnectError('PRIVATE-CANARY')", "provider_connection_failed"),
+            ("Ollama timeout: PRIVATE-CANARY", "timeout"),
+            ("RuntimeError('SECRET-KEY PRIVATE-CANARY')", "llm_generation_failed"),
+        ]
+        for error, expected in cases:
+            with self.subTest(error=error):
+                await self.processor.handle_dead(self.env, error)
+                args = self.db.wexec.await_args.args
+                self.assertEqual(args[6], expected)
+                self.assertNotIn("SECRET", args[6])
+                self.assertNotIn("PRIVATE", args[6])
 
 
 if __name__ == "__main__":

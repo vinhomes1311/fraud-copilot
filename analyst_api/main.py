@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
                ON CONFLICT (username) DO UPDATE SET email=EXCLUDED.email, email_verified=true""",
             username, f"{username}@demo.local", display_name, hash_password(password), role)
 
-    # Traceability columns (FR-08) and monitoring index; same as db/migrations/004.
+    # Keep traceability and delayed-label schema compatible with existing databases.
     for statement in (
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS data_version TEXT",
         "ALTER TABLE case_briefs ADD COLUMN IF NOT EXISTS playbook_version TEXT",

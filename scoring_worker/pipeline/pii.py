@@ -6,7 +6,19 @@ from typing import Any
 
 from fraud_common.config import get_settings
 
-DROP_KEYS = {"first", "last", "street", "dob", "is_fraud"}
+DROP_KEYS = {
+    "first",
+    "last",
+    "street",
+    "dob",
+    "email",
+    "password",
+    "password_hash",
+    "auth_token",
+    "access_token",
+    "refresh_token",
+    "is_fraud",
+}
 
 
 def hash_account(cc_num: str) -> str:

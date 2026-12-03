@@ -13,7 +13,7 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 
 - [Kiến trúc](#kiến-trúc)
 - [Yêu cầu](#yêu-cầu)
-- [Thiết lập cho thành viên mới và train lại model](#thiết-lập-cho-thành-viên-mới-và-train-lại-model)
+- [Thiết lập và train model](#thiết-lập-và-train-model)
 - [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Dùng LLM online qua API](#dùng-llm-online-qua-api)
 - [Dashboard](#dashboard)
@@ -61,197 +61,23 @@ Các queue dùng at-least-once delivery. Mỗi queue có vùng `ready`, `process
 - Hoặc Python 3.12+ và Redis/PostgreSQL khi chạy service ngoài Docker
 - PowerShell, bash hoặc terminal tương đương để chạy các lệnh ví dụ
 
-## Thiết lập cho thành viên mới và train lại model
+## Thiết lập và train model
 
-Phần này dành cho huấn luyện lại. Stack bàn giao dùng model baseline có sẵn
-trong Git. Dataset, processed data và artifact mới sinh ra được bỏ qua bởi
-`.gitignore`. Tránh commit đè model baseline bằng model của từng máy.
-
-### 1. Clone repository và cài dependency
-
-Từ PowerShell:
+Model baseline đã có trong repository nên có thể chạy demo mà không cần tải
+dataset hay train lại. Nếu muốn huấn luyện lại, cài dependency và đặt dữ liệu
+Sparkov vào `data\`:
 
 ```powershell
 git clone https://github.com/vinhomes1311/fraud-copilot.git
 Set-Location fraud-copilot
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-```
-
-Nếu PowerShell chặn activate script, có thể chạy trực tiếp bằng Python đã cài
-dependency hoặc mở PowerShell với policy phù hợp trong phạm vi user.
-
-### 2. Tải dataset Kaggle
-
-Tải bộ dữ liệu fraud detection Sparkov từ Kaggle, sau đó đặt đúng hai file vào
-folder `data/`:
-
-```text
-data/
-├── fraudTrain.csv
-└── fraudTest.csv
-```
-
-Tên file phải đúng như trên vì [ml_pipeline/config.json](ml_pipeline/config.json)
-đang trỏ tới:
-
-```json
-{
-  "data": {
-    "train_file": "data/fraudTrain.csv",
-    "test_file": "data/fraudTest.csv"
-  }
-}
-```
-
-Dataset cần có tối thiểu các cột mà pipeline yêu cầu, gồm `is_fraud`, `amt`,
-`cc_num` và timestamp (`trans_date_trans_time` hoặc cột timestamp tương thích),
-cùng các cột địa lý/merchant nếu muốn tạo đầy đủ feature như pipeline hiện tại.
-Không đổi tên hoặc trộn train/test trước khi chạy; pipeline tự xử lý theo thứ
-tự thời gian và loại bỏ PII khỏi feature.
-
-Có thể kiểm tra nhanh file đã đặt đúng chỗ:
-
-```powershell
-Test-Path data\fraudTrain.csv
-Test-Path data\fraudTest.csv
-```
-
-Cả hai lệnh phải trả về `True`.
-
-### 3. Chọn GPU hoặc CPU
-
-Mặc định hiện tại trong `ml_pipeline/config.json` là:
-
-```json
-"device": "cpu"
-```
-
-Mặc định CPU để cấu hình dùng chung chạy được trên máy không có CUDA. Nếu máy
-có NVIDIA GPU, driver hoạt động và XGBoost hỗ trợ CUDA, tạo cấu hình riêng:
-
-```powershell
-Copy-Item ml_pipeline\config.json ml_pipeline\config.local.json
-# Đổi model.device thành "cuda" trong config.local.json, rồi chạy:
-$env:ML_CONFIG_PATH = 'ml_pipeline/config.local.json'
-```
-
-`config.local.json` được Git bỏ qua để mỗi thành viên tự chọn phần cứng. Kiểm tra GPU:
-
-```powershell
-nvidia-smi
-```
-
-Nếu CUDA lỗi, dùng config CPU mặc định hoặc đặt `model.device` thành `cpu` trong override:
-
-```json
-"device": "cpu"
-```
-
-Các bước đọc CSV, preprocessing bằng pandas, calibration và ghi file vẫn chạy
-trên CPU; chỉ phần XGBoost training có thể dùng GPU.
-
-### 4. Chạy lại preprocessing và train từ đầu
-
-Chạy tại thư mục gốc repository:
-
-```powershell
+# Đặt fraudTrain.csv và fraudTest.csv trong data\
 python -m ml_pipeline --config ml_pipeline/config.json
 ```
 
-Nếu đang dùng GPU override, truyền đường dẫn cấu hình local thay vào lệnh trên:
-
-```powershell
-python -m ml_pipeline --config $env:ML_CONFIG_PATH
-```
-
-Lệnh này chạy toàn bộ workflow:
-
-```text
-fraudTrain.csv + fraudTest.csv
-        ↓
-feature engineering trên dữ liệu gộp (test thừa hưởng lịch sử thẻ từ train)
-        ↓
-fraudTrain → 85% train cũ nhất + 15% validation gần nhất (split.validation_ratio)
-fraudTest  → test hold-out, giữ nguyên
-        ↓
-data/processed/train.csv
-data/processed/validation.csv
-data/processed/test.csv
-        ↓
-train XGBoost + validation/calibration/evaluation
-        ↓
-data/models/fraud_xgboost.joblib
-data/models/fraud_xgboost.json
-```
-
-Không chạy trực tiếp file `fraud_xgboost.json`; đó chỉ là metadata metric và
-lineage được tạo sau khi train. Mỗi lần chạy workflow sẽ ghi đè processed data
-và model artifact local.
-
-Nếu muốn chạy training trong Docker:
-
-```powershell
-docker compose --profile training run --rm ml-pipeline
-```
-
-Profile Docker này thuận tiện cho môi trường không cần debug Python local,
-nhưng GPU chỉ được dùng khi Docker đã được cấu hình NVIDIA Container Toolkit.
-Để dùng GPU đơn giản trên Windows, chạy lệnh Python local ở trên.
-
-### 5. Kiểm tra artifact sau khi train
-
-```powershell
-Get-ChildItem data\processed
-Get-Item data\models\fraud_xgboost.joblib
-Get-Content data\models\fraud_xgboost.json
-```
-
-Đánh giá lại artifact mà không train lại:
-
-```powershell
-python -m ml_pipeline.evaluate_artifact `
-  --artifact data\models\fraud_xgboost.joblib `
-  --test-data data\fraudTest.csv `
-  --output reports\ml-model-evaluation.json
-```
-
-`--history-data` (mặc định `data/fraudTrain.csv`) chỉ dùng để khởi tạo lịch sử
-từng thẻ cho feature rolling, giống lúc train và lúc scoring online; metric chỉ
-tính trên các dòng của `--test-data`. Truyền `--history-data ""` để tắt.
-
-### 6. So sánh XGBoost với các model khác
-
-XGBoost vẫn là model production. Lệnh sau train thêm các model đối chứng trên
-đúng cùng split và quy trình (fit trên train → calibration (Platt) và chọn
-threshold F1 trên validation → đánh giá một lần trên test), không ghi đè
-artifact trong `data/models`:
-
-```powershell
-python -m pip install -r requirements-ml.txt   # LightGBM (tùy chọn)
-python -m ml_pipeline.compare_models --config ml_pipeline/config.json
-```
-
-Model có sẵn: `rule_based`, `logistic_regression`, `random_forest`, `lightgbm`,
-`xgboost`, `ensemble_xgboost_lightgbm`. Chọn tập con bằng `--models`, dùng lại
-`data/processed/*.csv` của lần train trước bằng `--use-processed`, hoặc chạy
-thử nhanh bằng `--fast`:
-
-```powershell
-python -m ml_pipeline.compare_models --models xgboost,lightgbm --use-processed
-```
-
-Kết quả nằm ở `reports/model-comparison.json`, `.csv` và `.md` gồm PR-AUC,
-ROC-AUC, Precision/Recall/F1 tại threshold đã chọn, Recall/Precision@Top 1%,
-TP/FP/FN, Brier, thời gian train và độ trễ dự đoán, xếp hạng theo PR-AUC trên
-test kèm chênh lệch so với XGBoost. Nếu chưa cài LightGBM, LightGBM và ensemble
-được đánh dấu `skipped` còn các model khác vẫn chạy.
-
-Sau khi có artifact, scoring worker sẽ dùng file
-`data/models/fraud_xgboost.joblib`. Nếu xóa artifact hoặc chưa train, scoring
-worker không thể chấm điểm các giao dịch mới.
+Pipeline mặc định dùng CPU, tạo processed data và cập nhật model artifact local.
+Dataset và artifact sinh ra không được commit. Chi tiết cấu hình, đánh giá
+artifact và so sánh model nằm trong [ml_pipeline/](ml_pipeline/).
 
 ## Chạy nhanh bằng Docker
 
@@ -357,13 +183,14 @@ Trang Review queue hỗ trợ:
 
 - lọc theo risk level và trạng thái;
 - xem confidence, trạng thái brief và chi tiết transaction đã che PII;
+- đánh giá brief ngay bên dưới: chọn hữu ích hoặc chọn lý do chưa hữu ích, kèm ghi chú tùy chọn;
 - thêm note, yêu cầu thêm thông tin, xác nhận simulated hoặc escalate;
 - phân loại fraud/an toàn/chưa đủ bằng chứng và chỉnh sửa quyết định đã lưu; mỗi lần chỉnh sửa được thêm vào lịch sử/audit;
 - risk lead xử lý case escalated;
 - analyst/risk lead yêu cầu tạo lại brief trong giới hạn cấu hình.
 
-Một số ô giao diện hiện là thông tin mẫu hoặc chưa nối backend (ví dụ analytics
-và queue latency).
+Phản hồi brief được lưu theo người đánh giá và phiên bản brief; không bật popup
+hay chặn luồng xét duyệt.
 
 ## API
 
@@ -412,29 +239,23 @@ mật khẩu đã hash.
 | `GET` | `/api/v1/transactions/{txn_id}/result` | API key hoặc JWT | Lấy kết quả bất đồng bộ |
 | `GET` | `/api/v1/cases` | Analyst, Risk Lead | Review queue, High trước |
 | `GET` | `/api/v1/cases/classifications` | Analyst, Risk Lead | Giao dịch đã được analyst phân loại/chuyển tiếp; hỗ trợ `decision`, `search`, `limit`, `offset` |
-| `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | Cập nhật hoặc phân loại lại kết quả; mọi lần chỉnh sửa được lưu trong lịch sử và audit log |
+| `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | Ghi nhận hoặc phân loại lại gian lận/an toàn/chưa đủ bằng chứng; lưu lịch sử |
 | `GET` | `/api/v1/cases/{case_id}` | Analyst, Risk Lead | Chi tiết case và lịch sử thao tác |
 | `GET` | `/api/v1/cases/analytics/ml-operations` | Analyst, Risk Lead | p95 inference latency và throughput từ Prometheus |
 | `POST` | `/api/v1/cases/manual` | Analyst, Risk Lead | Tạo case thủ công cho giao dịch LOW/unscored |
 | `POST` | `/api/v1/cases/{case_id}/actions` | Analyst | `NOTE`, `NEEDS_MORE_INFO`, `CONFIRM_SIMULATED`, `ESCALATE` |
 | `POST` | `/api/v1/cases/{case_id}/notes` | Analyst, Risk Lead | Thêm note append-only |
 | `PUT` | `/api/v1/cases/{case_id}/assign` | Analyst, Risk Lead | Gán hoặc bỏ gán case |
-| `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | `CONFIRMED_FRAUD`, `DISMISSED`, `INSUFFICIENT_EVIDENCE`; ghi lịch sử và audit |
 | `POST` | `/api/v1/cases/{case_id}/resolve` | Risk Lead | `CLOSE` hoặc `RETURN` case escalated |
-| `POST` | `/api/v1/cases/{case_id}/brief:regenerate` | Analyst, Risk Lead | Queue tạo lại brief cho case MEDIUM/HIGH. Case LOW trả về HTTP 409 |
-| `PUT` | `/api/v1/cases/{case_id}/brief/feedback` | Analyst, Risk Lead | Save or update a Useful / Not useful rating and optional note for a generated brief |
+| `POST` | `/api/v1/cases/{case_id}/brief:regenerate` | Analyst, Risk Lead | Tạo lại brief cho case MEDIUM/HIGH; case LOW trả HTTP 409 |
+| `PUT` | `/api/v1/cases/{case_id}/brief/feedback` | Analyst, Risk Lead | Lưu/cập nhật đánh giá hữu ích và ghi chú tùy chọn cho brief |
 | `GET` / `PUT` | `/api/v1/admin/threshold-config` | Admin | Đọc/cập nhật ngưỡng risk có version |
 | `GET` | `/api/v1/admin/queues` | Admin | Độ sâu các queue |
 | `GET` | `/healthz` | Public | Health check |
 | `GET` | `/metrics` | Internal | Prometheus metrics |
 
-Analyst decisions are stored in the case status, action history, and audit log.
-The dashboard's **Manual decisions** section reads those persisted action records,
-showing the latest classification or handoff per case with reviewer, timestamp,
-and masked transaction details.
-Confirming fraud or dismissing a case does not itself block a payment, blacklist
-a card, or suspend an account; those effects require integration with the
-payment/account systems.
+Quyết định analyst được lưu trong trạng thái case, lịch sử thao tác và audit log.
+Đánh dấu giao dịch gian lận/an toàn không tự chặn thanh toán hoặc tài khoản.
 
 Ví dụ lấy queue:
 
@@ -572,8 +393,8 @@ trên dashboard dùng hash của `data/fraudTest.csv`. Brief lưu
 `case_briefs.playbook_version` (`<document_id>@<version>#sha256:<12>`) cùng
 `model_name` và `prompt_version`. Cả hai hiện trong mục **Model details** của
 case, cùng `model_version`, `threshold_config_version` và `trace_id`.
-DB cũ: Analyst API tự thêm cột khi khởi động, hoặc chạy
-[`db/migrations/004_traceability_and_monitoring.sql`](db/migrations/004_traceability_and_monitoring.sql).
+Schema database được cập nhật khi API khởi động; các migration tương ứng nằm
+trong [`db/migrations/`](db/migrations/).
 
 ## Cấu hình
 
@@ -581,37 +402,17 @@ Compose đã cung cấp các giá trị mặc định phù hợp cho local devel
 cần thay tối thiểu `JWT_SECRET`, `SIMULATOR_API_KEY`, `PII_SALT` và thông tin
 PostgreSQL bằng secret manager hoặc environment injection.
 
-| Biến | Mặc định | Mục đích |
-|---|---|---|
-| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection |
-| `DB_WRITE_URL` | PgBouncer write local | Kết nối ghi DB |
-| `DB_READ_URL` | PgBouncer read local | Kết nối đọc DB |
-| `JWT_SECRET` | `dev-only-change-me` | Ký JWT |
-| `JWT_TTL_S` | `28800` | Thời hạn JWT (giây) |
-| `SIMULATOR_API_KEY` | `dev-sim-key` | Xác thực simulator |
-| `PII_SALT` | `dev-salt` | Hash định danh PII |
-| `MAX_ML_QUEUE_DEPTH` | `5000` | Ngưỡng trả HTTP 429 |
-| `ML_CONCURRENCY` | `8` | Worker ML đồng thời |
-| `ML_JOB_TIMEOUT_S` | `2` | Timeout job ML |
-| `ML_MAX_ATTEMPTS` | `3` | Số lần thử job ML |
-| `LLM_CONCURRENCY` | `2` Python / `1` Compose | Worker LLM đồng thời |
-| `LLM_JOB_TIMEOUT_S` | `30` Python / `120` Compose | Timeout mỗi stage LLM (giây) |
-| `LLM_MAX_ATTEMPTS` | `3` | Số lần thử job LLM |
-| `BRIEF_TOKEN_BUDGET` | `5000` | Kiểm tra tổng token sau inference; chưa phải trần chi phí |
-| `REGEN_LIMIT_PER_HOUR` | `3` | Số lần regenerate/case/giờ |
-| `LLM_PROVIDER` | `stub`; `.env.example` bật `api` | `api`, `ollama` hoặc `stub` |
-| `LLM_API_BASE_URL` | `https://api.openai.com/v1` | HTTPS endpoint tương thích Chat Completions |
-| `LLM_API_MODEL` | `gpt-5.4-mini` | Model online được cấp quyền trong tài khoản API |
-| `LLM_API_KEY` | trống | API key; chỉ cấu hình cục bộ |
-| `LLM_API_MAX_COMPLETION_TOKENS` | `1024` | Trần output gồm cả reasoning token |
-| `LLM_API_REASONING_EFFORT` | trống | Tùy chọn theo khả năng của model |
-| `LLM_RETRIEVER` | `playbook` cho API / `ollama` cho Ollama | Nguồn context |
-| `LLM_STUB_LATENCY_S` | `1.0` | Độ trễ giả lập |
-| `LLM_STUB_FAIL_RATE` | `0.0` | Tỉ lệ lỗi giả lập |
-| `FAULT_INJECTION_ENABLED` | `true` | Cho phép tiêm lỗi dịch vụ ML và LLM |
-| `ML_FAULT_RATE` | `0.0` | Tỉ lệ lỗi ML mặc định (0..1) |
-| `ML_FAULT_LATENCY_MS` | `0` | Độ trễ ML mặc định (ms) |
-| `DRIFT_MONITOR_INTERVAL_S` | `60` | Chu kỳ tính drift và cập nhật metric |
+| Biến | Mục đích |
+|---|---|
+| `REDIS_URL`, `DB_WRITE_URL`, `DB_READ_URL` | Kết nối Redis/PostgreSQL |
+| `JWT_SECRET`, `SIMULATOR_API_KEY`, `PII_SALT` | Xác thực và che định danh |
+| `LLM_PROVIDER` | Chọn `stub`, `ollama` hoặc `api` |
+| `LLM_API_KEY`, `LLM_API_MODEL` | Cấu hình provider API |
+| `LLM_CONCURRENCY`, `LLM_JOB_TIMEOUT_S`, `LLM_MAX_ATTEMPTS` | Giới hạn xử lý brief |
+| `FAULT_INJECTION_ENABLED`, `ML_FAULT_RATE`, `ML_FAULT_LATENCY_MS` | Cấu hình mô phỏng lỗi ML |
+| `DRIFT_MONITOR_INTERVAL_S` | Chu kỳ cập nhật drift |
+
+Giá trị mặc định và các tùy chọn khác xem [`.env.example`](.env.example).
 
 Để thử circuit breaker và fallback:
 
@@ -655,88 +456,17 @@ Lưu ý: khi replay trên DB trống, mỗi thẻ chưa có lịch sử nên cá
 `trans_count_*`, `avg_amt_7d`... sẽ báo lệch mạnh lúc đầu. Đó là train/serve
 skew thật (model train với lịch sử đầy đủ), không phải lỗi của bộ giám sát.
 
-## Test
-
-So sánh hiệu năng Ollama local và API online bằng bộ case chung:
-xem [docs/benchmarks/README.md](docs/benchmarks/README.md). Lệnh mặc định chỉ in kế hoạch;
-`--mock` chạy offline, `--live` mới gọi model thật.
-Phạm vi LLM/RAG theo tài liệu kiến trúc và cách đo retrieval + generation được
-đối chiếu tại [docs/benchmarks/architecture.md](docs/benchmarks/architecture.md).
-
-Test logic không cần hạ tầng:
-
-```bash
-python -m pytest tests/unit_integration/test_logic.py -q
-```
-
-Test toàn bộ:
+## Test và benchmark
 
 ```bash
 python -m pytest -q
 ```
 
-`tests/unit_integration/test_queue_integration.py` sẽ tự skip nếu Redis chưa chạy. Để chạy test
-integration, mở Redis bằng:
-
-```bash
-docker compose -f benchmarks/compose.validation.yml up -d --wait redis
-FRAUD_TEST_REDIS_URL=redis://127.0.0.1:16379/0 python -m pytest tests/unit_integration/test_queue_integration.py -q
-```
-
-Các bài API dùng MockTransport, không dùng key thật và không tính phí LLM.
-Để chạy đầy đủ workflow qua SQL/Redis thật, đặt URL của dịch vụ kiểm thử riêng:
-
-```powershell
-$env:LLM_PROVIDER = 'stub'
-$env:LLM_STUB_LATENCY_S = '0'
-$env:LLM_STUB_FAIL_RATE = '0'
-$env:FRAUD_TEST_DB_URL = 'postgresql://fraud:fraud@127.0.0.1:5432/fraud'
-$env:FRAUD_TEST_REDIS_URL = 'redis://127.0.0.1:6379/15'
-python -m pytest -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function -q
-```
-
-Điều chỉnh URL theo dịch vụ dành riêng cho kiểm thử. `test_workflow_e2e.py` kiểm tra
-giao dịch LOW/MEDIUM/HIGH, dữ liệu sai/trùng, brief, phân quyền, chuyển cấp/đóng
-case, cấu hình ngưỡng, regenerate và retry/fallback ở cả stub lẫn API giả lập.
-Các bài cần DB/Redis sẽ tự skip khi chưa cấu hình dịch vụ tương ứng.
-
-### Kiểm thử tự động trên CI/CD
-
-Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) tự chạy khi có
-Pull Request, push vào `main`/`master`, hoặc được kích hoạt thủ công trong
-GitHub Actions. Workflow gồm năm job:
-
-1. **Code quality**: cài dependency và kiểm tra toàn bộ Python source compile được.
-2. **Unit and integration tests**: tạo Redis và PostgreSQL tạm thời rồi chạy
-   toàn bộ pytest, bao gồm queue và brief pipeline integration tests.
-3. **Docker build**: kiểm tra Compose và build các image chính.
-4. **ML quality gate**: kiểm tra PR-AUC/precision/recall/F1 của model baseline
-   đã commit và upload report làm artifact.
-5. **End-to-end smoke test**: khởi động API stack và gọi `GET /healthz`; nếu
-   endpoint không trả HTTP 2xx, workflow thất bại và in log để tìm lỗi.
-
-Test transaction thật qua simulator cần một stack đang chạy và được bật riêng
-để tránh làm bộ test mặc định phụ thuộc Docker:
-
-```powershell
-$env:FRAUD_E2E_URL = "http://localhost:8080"
-$env:SIMULATOR_API_KEY = "dev-sim-key"
-python -m pytest tests/e2e_smoke/test_transaction_e2e.py -q
-```
-
-Test này dùng chính `simulator.replay`, gửi transaction qua Nginx/Analyst API,
-đợi Redis/Scoring Worker xử lý và xác nhận kết quả đã được ghi vào PostgreSQL.
-Nếu không đặt `FRAUD_E2E_URL`, test sẽ được skip; đây là chủ ý để CI unit test
-không cần chạy toàn bộ service worker.
-
-Đánh giá lại model đã có mà không train lại:
-
-```bash
-python -m ml_pipeline.evaluate_artifact \
-  --artifact data/models/fraud_xgboost.joblib \
-  --test-data data/fraudTest.csv \
-  --output data/models/fraud_xgboost.evaluation.json
-```
+Integration test cần PostgreSQL/Redis dùng riêng qua `FRAUD_TEST_DB_URL` và
+`FRAUD_TEST_REDIS_URL`; nếu thiếu, các test này sẽ skip. CI tự chạy test, build
+Docker và kiểm tra chất lượng model trong [workflow](.github/workflows/ci.yml).
+Quy trình benchmark model/LLM xem [docs/benchmarks/README.md](docs/benchmarks/README.md);
+`--live` mới gọi model thật.
 
 ## Cơ chế xử lý lỗi
 
@@ -788,61 +518,6 @@ reports/           baseline CI và report local được Git ignore
 notebooks/         exploratory data preprocessing and ML notebooks
 tests/             test được chia theo các job CI: unit_integration, ml_evaluation, e2e_smoke
 ```
-## 6. ML pipeline thật: preprocessing, training và serving
-
-Notebook đã được chuyển thành package `ml_pipeline` với các hàm độc lập:
-
-- `read_csv_safely` và `validate_schema`: kiểm tra file, cột bắt buộc và timestamp.
-- `extract_features` và `compute_historical_features`: tạo feature theo thứ tự thời gian, chỉ dùng lịch sử quá khứ.
-- `chronological_split` / `chronological_train_validation_split`: chia train/validation/test theo thời gian, không làm rò rỉ tương lai và không bỏ dòng nào của fraudTrain.
-- `candidates` và `compare_models`: các model đối chứng (rule-based, Logistic Regression, Random Forest, LightGBM, ensemble) và báo cáo so sánh với XGBoost.
-- `train_model`, `evaluate_model`, `save_artifact`: huấn luyện XGBoost, calibrate xác suất, chọn threshold trên validation và lưu lineage.
-- `calibration`: mặc định Platt scaling trên log-odds (`evaluation.calibration_method: "platt"`). Isotonic tạo hàm bậc thang nên nhiều giao dịch dùng chung một xác suất, có cả 0% và 100% đúng tuyệt đối; Platt cho đường cong trơn, không ra 0/1 và có Brier/log-loss tốt hơn trên test. Vẫn chọn được `"isotonic"`, nhưng khi đổi phương pháp phải cập nhật ngưỡng theo `recommended_triage` (seed `db/init.sql`, migration mới, `DEFAULT_THRESHOLDS`).
-- `explain`: chuyển TreeSHAP thành yếu tố dễ đọc cho analyst/LLM: tên, giá trị gốc, câu so sánh với lịch sử của chính thẻ, % trên tổng tín hiệu của model và xác suất ước tính nếu bỏ yếu tố đó.
-
-Cấu hình nằm tại [ml_pipeline/config.json](ml_pipeline/config.json), không hard-code trong code. Có thể override bằng `ML_CONFIG_PATH`.
-
-Chạy toàn bộ DAG preprocessing -> training -> evaluation -> artifact:
-
-```bash
-python -m ml_pipeline --config ml_pipeline/config.json
-```
-
-Hoặc chạy profile Docker:
-
-```bash
-docker compose --profile training run --rm ml-pipeline
-```
-
-Để demo toàn bộ luồng bằng dữ liệu Kaggle, phát lại test set (nhãn chỉ được
-ghi vào `data/labels.csv`, không gửi vào hệ thống):
-
-```bash
-python -m simulator.replay --csv data/fraudTest.csv --tps 10 --limit 500
-```
-
-Các giao dịch đi qua scoring worker bằng artifact đã train; case Medium/High
-sẽ tiếp tục được đưa sang LLM worker để tạo brief.
-
-Artifact được ghi vào `data/models/fraud_xgboost.joblib`, metadata lineage vào file `.json` cạnh artifact. Scoring worker nạp artifact qua `MODEL_ARTIFACT_PATH`. Nếu artifact thiếu hoặc hỏng, worker retry rồi chuyển sang manual fallback.
-
-File [dvc.yaml](dvc.yaml) cung cấp stage `train` để version hóa đồng bộ input data, config, processed splits và model outputs khi team dùng DVC remote:
-
-```bash
-dvc repro
-dvc push
-```
-
-Inference service nội bộ:
-
-```bash
-curl -X POST http://localhost:8010/v1/predict \
-  -H "content-type: application/json" \
-  -d '{"features":{"amt":120.5,"transaction_hour":23,"trans_count_24h":2}}'
-```
-
-Prometheus thu thập `fraud_inference_*` và `fraud_stage_seconds` từ các scoring worker. Có thể chạy `python -m ml_pipeline` theo lịch hoặc sau khi cập nhật dữ liệu đầu vào.
-
 ## Tổ chức tài liệu và dữ liệu local
 
 Xem [mục lục tài liệu](docs/README.md) và [cấu trúc benchmark](benchmarks/README.md).
