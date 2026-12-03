@@ -1,4 +1,4 @@
-"""Worker lifecycle tests with mocked external services; requires requirements.txt."""
+"""Worker lifecycle tests with mocked external services."""
 import asyncio
 from dataclasses import replace
 import unittest

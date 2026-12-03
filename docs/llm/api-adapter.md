@@ -20,7 +20,7 @@ Mẫu dùng Haiku. Worker kiểm tra API key khi khởi động. Xem
 ## Kiểm tra adapter độc lập
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements/dev.txt
 .\.venv\Scripts\python.exe -m llm_worker.smoke_test
 # Một request dữ liệu giả, có thể phát sinh phí API:
 .\.venv\Scripts\python.exe -m llm_worker.smoke_test --live
