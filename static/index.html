@@ -85,6 +85,7 @@
           <button id="manual-review-nav" class="nav-item" data-roles="analyst" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="audit-log-nav" class="nav-item" data-roles="risk_lead,admin" title="Audit Log">Audit Log</button>
           <button id="admin-monitoring-nav" class="nav-item" data-roles="admin" title="System Monitoring">System Monitoring</button>
+          <a id="grafana-nav" class="nav-item" data-roles="admin" href="http://localhost:3000" target="_blank" rel="noopener noreferrer" title="Grafana Monitoring">Grafana Dashboard</a>
           <button id="accounts-nav" class="nav-item" data-roles="admin" title="Account Management">Accounts</button>
           <button id="login-history-nav" class="nav-item" data-roles="admin" title="Login History">Login History</button>
           <button id="fault-lab-nav" class="nav-item hidden" data-roles="admin" title="Fault Injection">Fault Injection</button>
@@ -122,7 +123,7 @@
             </div>
           </section>
           <section id="admin-monitoring-content" class="hidden">
-            <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div></div>
+            <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div><a class="secondary-button" href="http://localhost:3000" target="_blank" rel="noopener noreferrer">Open Grafana dashboard ↗</a></div>
             <div class="dashboard-grid">
               <article class="dashboard-panel dashboard-service-health-panel">
                 <div class="dashboard-panel-heading">

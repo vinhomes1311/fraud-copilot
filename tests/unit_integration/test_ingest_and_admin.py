@@ -281,13 +281,13 @@ async def test_admin_put_threshold_updates_active_version():
 @pytest.mark.asyncio
 async def test_admin_queue_stats():
     mock_ml = AsyncMock()
-    mock_ml.depth = AsyncMock(return_value=12)
+    mock_ml.depth = AsyncMock(return_value={"ready": 12, "processing": 4, "dead": 1})
 
     mock_llm = AsyncMock()
-    mock_llm.depth = AsyncMock(return_value=3)
+    mock_llm.depth = AsyncMock(return_value={"ready": 3, "processing": 0, "dead": 0})
 
     mock_events = AsyncMock()
-    mock_events.depth = AsyncMock(return_value=0)
+    mock_events.depth = AsyncMock(return_value={"ready": 0, "processing": 2, "dead": 0})
 
     prev_ml, prev_llm, prev_events = state.ml_queue, state.llm_queue, state.events_queue
     state.ml_queue = mock_ml

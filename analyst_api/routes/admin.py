@@ -64,9 +64,9 @@ async def queue_stats(_: User = Depends(admin_only)):
     if state.ml_queue is None:
         raise HTTPException(503, "Chưa sẵn sàng")
     return {
-        "ml_jobs": await state.ml_queue.depth(),
-        "llm_jobs": await state.llm_queue.depth(),
-        "case_events": await state.events_queue.depth(),
+        "ml_jobs": (await state.ml_queue.depth())["ready"],
+        "llm_jobs": (await state.llm_queue.depth())["ready"],
+        "case_events": (await state.events_queue.depth())["ready"],
     }
 
 

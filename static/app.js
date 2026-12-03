@@ -947,9 +947,13 @@ async function loadAdminQueues(force = false) {
   panel.queueLoading = true;
   try {
     const queues = await api("/admin/queues");
-    $("#admin-queue-ml").textContent = Number(queues.ml_jobs || 0).toLocaleString("en-US");
-    $("#admin-queue-llm").textContent = Number(queues.llm_jobs || 0).toLocaleString("en-US");
-    $("#admin-queue-events").textContent = Number(queues.case_events || 0).toLocaleString("en-US");
+    const readyCounts = [queues.ml_jobs, queues.llm_jobs, queues.case_events];
+    if (!readyCounts.every((count) => Number.isSafeInteger(count) && count >= 0)) {
+      throw new Error("Invalid queue stats response");
+    }
+    $("#admin-queue-ml").textContent = queues.ml_jobs.toLocaleString("en-US");
+    $("#admin-queue-llm").textContent = queues.llm_jobs.toLocaleString("en-US");
+    $("#admin-queue-events").textContent = queues.case_events.toLocaleString("en-US");
   } catch (error) {
     $("#admin-queue-ml").textContent = "Unavailable";
     $("#admin-queue-llm").textContent = "Unavailable";

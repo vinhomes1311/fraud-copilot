@@ -433,13 +433,16 @@ LLM_PROVIDER=stub LLM_STUB_FAIL_RATE=0.5 docker compose up -d --build
 - `GET /livez`: kiểm tra tiến trình API còn hoạt động; `GET /readyz` (và alias `/healthz`) xác nhận API truy cập được PostgreSQL và Redis.
 - Prometheus scrape Analyst API tại `/metrics/`.
 - Worker expose metrics ở `METRICS_PORT` (`9101` cho scoring, `9102` cho LLM).
-- Admin System Monitoring hiển thị trạng thái API, scoring/LLM worker, PostgreSQL, Redis, Prometheus, hàng đợi, drift và xu hướng inference p95/RPS; Prometheus cảnh báo khi API/worker mất scrape hoặc API không kết nối được PostgreSQL/Redis.
+- Admin có dashboard Grafana tại <http://localhost:3000> với các panel Prometheus về scrape health, throughput, độ trễ scoring/pipeline, queue depth, drift và online detection quality. Grafana có thông tin đăng nhập riêng (`GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`), không dùng chung tài khoản ứng dụng.
+- Trang Admin System Monitoring trong ứng dụng vẫn giữ để xem nhanh trạng thái API, scoring/LLM worker, PostgreSQL, Redis, Prometheus, hàng đợi, drift và xu hướng inference p95/RPS. Prometheus cảnh báo khi API/worker mất scrape hoặc API không kết nối được PostgreSQL/Redis.
 - Risk Lead xem Risk Analytics theo nghiệp vụ; các biểu đồ vận hành và monitoring chỉ dành cho Admin.
 - `X-Request-Id` được truyền thành `trace_id` qua queue, log và audit record.
 - Redis queue có thống kê `ready`, `processing`, `dead` qua endpoint admin.
 
-Prometheus mở tại <http://localhost:9090> khi chạy Compose; cổng chỉ bind vào
-localhost và có thể đổi bằng `PROMETHEUS_PORT`.
+Prometheus mở tại <http://localhost:9090> và Grafana tại <http://localhost:3000>
+khi chạy Compose; cả hai cổng chỉ bind vào localhost. Grafana dùng dashboard và
+datasource provision sẵn trong `grafana/`; đổi mật khẩu quản trị bằng
+`GRAFANA_ADMIN_PASSWORD` trong `.env` trước khi chia sẻ môi trường.
 
 ### Giám sát drift (FR-10)
 
