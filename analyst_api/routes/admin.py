@@ -25,7 +25,7 @@ from ..state import state
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 admin_only = require_roles(Role.ADMIN)
-audit_reader = require_roles(Role.RISK_LEAD, Role.ADMIN)
+audit_reader = require_roles(Role.ADMIN)
 
 
 class ThresholdUpdate(BaseModel):

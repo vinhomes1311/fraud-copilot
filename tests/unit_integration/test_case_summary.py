@@ -80,8 +80,10 @@ async def test_review_and_analytics_return_consistent_dashboard_metrics():
     assert review["medium_count"] == 287
     assert review["decision_summary"] == analytics["decision_summary"] == classifications["decision_summary"]
     review_query = database.queries[0][1]
-    assert "CASE WHEN $10 = 'newest' THEN c.created_at END DESC" in review_query
-    assert "row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number" in review_query
+    # Newest first by a plain ORDER BY so the created_at index is usable, and the stored
+    # run number is read instead of numbering every case per request.
+    assert "ORDER BY c.created_at DESC, c.case_id DESC" in review_query
+    assert "c.run_number" in review_query and "row_number()" not in review_query
     assert analytics["decision_summary"] == {
         "confirmed_fraud": 4,
         "dismissed": 3,
@@ -96,19 +98,20 @@ async def test_review_and_analytics_return_consistent_dashboard_metrics():
 
 @pytest.mark.asyncio
 async def test_analytics_excludes_cases_with_manual_decisions():
+    """Analyst queue: High/Medium cases nobody has decided yet."""
     database = FakeDatabase()
     previous_db = state.db
     state.db = database
     try:
         result = await list_analytics_transactions(
-            user=User("lead1", Role.RISK_LEAD), limit=10, offset=0
+            user=User("analyst1", Role.ANALYST), limit=10, offset=0
         )
     finally:
         state.db = previous_db
 
     transactions_query = database.queries[0][1]
     total_query = database.queries[1][1]
-    assert "row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number" in transactions_query
+    assert "c.run_number" in transactions_query and "row_number()" not in transactions_query
     decision_actions = (
         "OUTCOME_CONFIRMED_FRAUD",
         "OUTCOME_DISMISSED",
@@ -124,6 +127,24 @@ async def test_analytics_excludes_cases_with_manual_decisions():
             assert f"'{action}'" in query
     assert result["total"] == 0
     assert result["decision_summary"]["confirmed_fraud"] == 4
+    assert "c.risk_level IN ('HIGH', 'MEDIUM')" in transactions_query
+
+
+@pytest.mark.asyncio
+async def test_risk_lead_analytics_lists_only_escalated_cases():
+    database = FakeDatabase()
+    previous_db = state.db
+    state.db = database
+    try:
+        await list_analytics_transactions(user=User("lead1", Role.RISK_LEAD), limit=10, offset=0)
+    finally:
+        state.db = previous_db
+    transactions_query = database.queries[0][1]
+    total_query = database.queries[1][1]
+    for query in (transactions_query, total_query):
+        assert "c.status = 'ESCALATED'" in query
+        assert "NOT EXISTS" not in query                      # escalated cases have an action
+        assert "IN ('HIGH', 'MEDIUM')" not in query            # any risk level an analyst escalated
 
 
 @pytest.mark.asyncio
@@ -199,7 +220,7 @@ async def test_table_filters_reach_review_analytics_and_decision_history_queries
     filter_queries = [
         (sql, args)
         for kind, sql, args in database.queries
-        if kind == "fetch" and "numbered_cases" in sql
+        if kind == "fetch" and "c.run_number" in sql
     ]
     total_queries = [
         (sql, args)
@@ -210,7 +231,7 @@ async def test_table_filters_reach_review_analytics_and_decision_history_queries
     assert len(total_queries) == 3
     assert filter_queries[0][1] == (
         RiskLevel.HIGH, CaseStatus.OPEN, "UNSCORED", "grocery_pos",
-        0.75, None, None, None, None, "oldest", 10, 0,
+        0.75, None, None, None, None, 10, 0,
     )
     assert filter_queries[1][1] == filter_queries[0][1]
     assert filter_queries[2][1] == (
@@ -220,10 +241,9 @@ async def test_table_filters_reach_review_analytics_and_decision_history_queries
     assert all("s.calibrated_prob >= " in sql for sql, _ in filter_queries)
     assert all("payload_masked->>'category'" in sql for sql, _ in filter_queries)
     assert all("s.status" in sql and "c.status" in sql for sql, _ in filter_queries)
-    assert all(
-        "CASE WHEN $10 = 'newest'" in sql or "CASE WHEN $8 = 'newest'" in sql
-        for sql, _ in filter_queries
-    )
+    # Case pages get the sort as a fixed ORDER BY; decision history still binds it.
+    assert all("ORDER BY c.created_at ASC, c.case_id ASC" in sql for sql, _ in filter_queries[:2])
+    assert "CASE WHEN $8 = 'newest'" in filter_queries[2][0]
     assert total_queries[0][1] == total_queries[1][1] == (
         RiskLevel.HIGH, CaseStatus.OPEN, "UNSCORED", "grocery_pos",
         0.75, None, None, None, None
@@ -259,7 +279,7 @@ async def test_received_and_evidence_filters_reach_review_and_analytics_queries(
     row_queries = [
         (sql, args)
         for kind, sql, args in database.queries
-        if kind == "fetch" and "numbered_cases" in sql
+        if kind == "fetch" and "c.run_number" in sql
     ]
     total_queries = [
         (sql, args) for kind, sql, args in database.queries if kind == "fetchval"
@@ -270,7 +290,7 @@ async def test_received_and_evidence_filters_reach_review_and_analytics_queries(
         datetime(2026, 11, 18, tzinfo=timezone.utc), "READY",
     )
     assert len(row_queries) == len(total_queries) == 2
-    assert row_queries[0][1] == row_queries[1][1] == (*expected_filters, "oldest", 10, 0)
+    assert row_queries[0][1] == row_queries[1][1] == (*expected_filters, 10, 0)
     assert total_queries[0][1] == total_queries[1][1] == expected_filters
     for sql, _ in row_queries + total_queries:
         assert "c.created_at >= $7::timestamptz" in sql
@@ -357,13 +377,23 @@ async def test_ml_operations_queries_prometheus_latency_and_throughput(monkeypat
     monkeypatch.setattr(case_routes, "get_settings", lambda: SimpleNamespace(prometheus_url="http://prometheus.test"))
     monkeypatch.setattr(case_routes.httpx, "AsyncClient", FakeAsyncClient)
 
+    class FakeDb:
+        async def rfetchrow(self, sql, *args):
+            self.sql, self.args = sql, args
+            return {"p95_ms": 182.4, "scored": 3600}
+
+    fake_db = FakeDb()
+    monkeypatch.setattr(case_routes.state, "db", fake_db)
     result = await get_ml_operations(user=User("admin", Role.ADMIN), window_minutes=60)
+    # The P95 latency card: end-to-end processing latency of scored rows in the window.
+    assert result["processing_p95_ms"] == 182.4 and result["processing_scored"] == 3600
+    assert "percentile_cont(0.95)" in fake_db.sql and fake_db.args == (60,)
 
     assert result["window_minutes"] == 60
     assert result["latency_p95_ms"][0]["value"] == 12.5
     assert result["throughput_rps"][0]["value"] == 12.5
-    assert any("fraud_inference_seconds_bucket" in query for query in observed_queries)
-    assert any("fraud_inference_requests_total" in query for query in observed_queries)
+    assert any('fraud_stage_seconds_bucket{stage="inference"}' in query for query in observed_queries)
+    assert any('fraud_stage_seconds_count{stage="inference"}' in query for query in observed_queries)
 
 
 @pytest.mark.parametrize(

@@ -46,7 +46,7 @@ CREATE TABLE threshold_configs (
 CREATE UNIQUE INDEX one_active_threshold ON threshold_configs (active) WHERE active;
 -- Seed = recommended_triage of model xgb-20261121163243 (data/models/fraud_xgboost.json);
 -- same values as xgb-20261119142500 (migration 003): retraining is deterministic.
-INSERT INTO threshold_configs (low_max, high_min, active, created_by) VALUES (0.0072, 0.3000, true, 'seed');
+INSERT INTO threshold_configs (low_max, high_min, active, created_by) VALUES (0.0040, 0.5000, true, 'seed');
 
 CREATE TABLE transactions (
   txn_id          TEXT PRIMARY KEY,
@@ -74,6 +74,7 @@ CREATE TABLE scoring_results (
   trace_id                 TEXT,
   scored_at                TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_scoring_summary ON scoring_results (status) INCLUDE (calibrated_prob, latency_ms);
 CREATE INDEX idx_scoring_scored_at ON scoring_results (scored_at DESC);  -- cửa sổ giám sát drift
 
 CREATE TABLE unscored_queue (            -- hàng đợi kiểm tra đặc biệt (FR-07)
@@ -85,6 +86,7 @@ CREATE TABLE unscored_queue (            -- hàng đợi kiểm tra đặc biệ
 
 CREATE TABLE cases (
   case_id     BIGSERIAL PRIMARY KEY,
+  run_number  BIGSERIAL,                -- #1, #2, ... in the review queue (sequence cases_run_number_seq)
   txn_id      TEXT NOT NULL UNIQUE REFERENCES transactions(txn_id),
   risk_level  TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'OPEN',
@@ -93,6 +95,7 @@ CREATE TABLE cases (
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_cases_queue ON cases (status, risk_level, created_at);
+CREATE INDEX idx_cases_created ON cases (created_at, case_id);
 
 CREATE TABLE case_briefs (
   case_id        BIGINT PRIMARY KEY REFERENCES cases(case_id),

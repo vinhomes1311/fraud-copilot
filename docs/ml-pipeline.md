@@ -19,7 +19,7 @@ tra cứu khi đọc code. Mọi lệnh chạy từ thư mục gốc của repo.
 
 ```text
 data/fraudTrain.csv + data/fraudTest.csv
-        │  preprocessing.py   kiểm tra cột, tạo 21 feature, bỏ PII
+        │  preprocessing.py   kiểm tra cột, tạo 24 feature, bỏ PII
         ▼
 train 85% của fraudTrain │ validation 15% mới nhất │ test = fraudTest
         │  model.py           train XGBoost
@@ -165,15 +165,15 @@ Calibration sửa lại điều này:
 p = sigmoid(slope × logit(raw) + intercept)
 ```
 
-`slope` dương nên thứ tự xếp hạng không đổi. Model `xgb-20261121163243` có slope
-0.7734 và intercept −1.0833.
+`slope` dương nên thứ tự xếp hạng không đổi. Model `xgb-20261203101721` có slope
+0.6531 và intercept −1.1116.
 
 ### Hai loại ngưỡng
 
 | Ngưỡng | Nằm ở đâu | Tác dụng |
 |---|---|---|
-| `threshold` (0.30) | Trong artifact | Tính precision, recall, F1 khi đánh giá |
-| `low_max` / `high_min` (0.0072 / 0.30) | Bảng DB `threshold_configs` | Phân luồng thật |
+| `threshold` (0.50) | Trong artifact | Tính precision, recall, F1 khi đánh giá |
+| `low_max` / `high_min` (0.004 / 0.50) | Bảng DB `threshold_configs` (migration `008`) | Phân luồng thật |
 
 Train chỉ **đề xuất** `recommended_triage`; nó không tự sửa DB. Muốn áp dụng thì
 xem [phần 6](#6-muốn-sửa-thì-sửa-ở-đâu).
@@ -208,18 +208,23 @@ Quy tắc: `prob >= high_min` là HIGH; `low_max <= prob < high_min` là MEDIUM;
 Validation bị dùng nhiều lần nên metric validation lạc quan. Khi báo cáo, lấy
 `test_metrics`.
 
-### 21 feature
+### 24 feature
 
 | Nhóm | Feature |
 |---|---|
 | Giao dịch | `merchant`, `category`, `amt` |
 | Khách hàng, địa điểm | `city_pop`, `customer_age`, `customer_merchant_distance_km` |
-| Thời gian | `transaction_hour`, `transaction_dayofweek`, `transaction_month`, `transaction_day`, `is_weekend` |
+| Thời gian | `transaction_hour`, `transaction_dayofweek`, `is_weekend` |
 | Tần suất | `time_since_last_trans_sec`, `trans_count_1h`, `trans_count_24h`, `trans_count_7d` |
+| Giao dịch liền trước | `prev_amt`, `amt_to_prev_ratio`, `time_since_prev2_sec`, `prev_merchant_distance_km`, `speed_from_prev_kmh` |
 | Chi tiêu | `sum_amt_24h`, `avg_amt_7d`, `std_amt_7d`, `max_amt_7d` |
 | Tỉ lệ | `amt_to_avg_7d_ratio`, `amt_to_max_7d_ratio` |
 
-Thẻ chưa có lịch sử: các cột lịch sử bằng 0, `time_since_last_trans_sec` bằng −1.
+Thẻ chưa có lịch sử: các cột lịch sử bằng 0, `time_since_last_trans_sec` và các
+feature giao dịch liền trước bằng −1 (`time_since_prev2_sec` cần 2 giao dịch trước).
+Tháng và ngày trong tháng **không** còn là feature từ model `xgb-20261203101721`:
+model học thuộc lịch của giai đoạn train (bỏ đi tăng validation PR-AUC khoảng 0.001).
+Lý do chọn bộ feature này: xem [thử nghiệm cải thiện model](evaluation/README.md#6-thử-nghiệm-cải-thiện-model).
 Hai tỉ lệ chia cho `(trung bình + 1)` và `(lớn nhất + 1)` để tránh chia cho 0.
 
 ### Vì sao không dùng accuracy

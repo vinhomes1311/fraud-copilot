@@ -31,7 +31,7 @@ def _csv(tmp_path, name, rows):
     return path
 
 
-def test_selects_the_window_plus_each_cards_last_earlier_transaction(tmp_path):
+def test_selects_the_window_plus_the_two_previous_transactions_of_each_card(tmp_path):
     days = timedelta(days=1)
     train = _csv(tmp_path, "train.csv", [
         ("a-old", -40 * days, "111", 5, 0),
@@ -48,8 +48,9 @@ def test_selects_the_window_plus_each_cards_last_earlier_transaction(tmp_path):
     ])
     rows = history.select_history([train, test], START, days=7, exclude={"replayed"})
     ids = [item.row["trans_num"] for item in rows]
-    # A and C have window rows, so only B needs its older last transaction.
-    assert ids == ["b-old", "c-window", "a-window"]
+    # Each card needs its two previous transactions: A and C have one in the window, so each
+    # gets its newest older row (A's newest is "a-older-but-later", not "a-old"); B has only one.
+    assert ids == ["a-older-but-later", "b-old", "c-old", "c-window", "a-window"]
     assert all(item.txn_time < START for item in rows)
     assert rows[0].source.startswith("history:train.csv@sha256:")
 
@@ -116,14 +117,16 @@ async def test_time_since_last_is_not_capped_at_seven_days():
     db = AsyncMock()
     db.rfetchrow.return_value = {
         "n_1h": 0, "n_24h": 0, "n_7d": 0, "sum_amt_24h": 0, "avg_amt_7d": 0, "std_amt_7d": 0,
-        "max_amt_7d": 0, "last_txn_time": START - timedelta(days=30),
+        "max_amt_7d": 0,
     }
+    db.rfetch.return_value = [{"txn_time": START - timedelta(days=30), "amt": 5.0,
+                               "merch_lat": 10.0, "merch_long": 20.0}]
     tx = TransactionValidated(trans_num="t", cc_num="4111111111111111", amt=10, trans_date_trans_time=START,
                               merchant="m", category="grocery_pos", lat=10, long=20,
                               merch_lat=10, merch_long=20)
     features = await compute_features(db, tx, "acct")
     assert features["trans_count_7d"] == 0
     assert features["time_since_last_trans_sec"] == 30 * 24 * 3600
-    sql = db.rfetchrow.await_args.args[0]
-    last_txn = sql[sql.index("(SELECT max(txn_time)"):sql.index("AS last_txn_time")]
-    assert "interval" not in last_txn  # the 7-day window only applies to the aggregates
+    previous_sql = db.rfetch.await_args.args[0]
+    assert "interval" not in previous_sql and "LIMIT 2" in previous_sql  # the 7-day window only applies to the aggregates
+    assert features["prev_amt"] == 5.0

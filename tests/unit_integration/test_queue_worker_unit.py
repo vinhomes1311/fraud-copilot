@@ -29,6 +29,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from scoring_worker.pipeline.routing import DEFAULT_THRESHOLDS
+
 from fraud_common.queues import ReliableQueue
 from fraud_common.schemas import JobEnvelope, RiskLevel, ThresholdConfig
 from fraud_common.worker import NonRetryableError, install_signal_handlers, run_consumer
@@ -320,8 +322,7 @@ async def test_threshold_provider_cache_and_fallback():
     # 1. Database returns None on first call -> safe fallback default
     cfg1 = await provider.get()
     assert cfg1.version == 0
-    assert cfg1.low_max in (0.30, 0.0072)
-    assert cfg1.high_min in (0.70, 0.3)
+    assert (cfg1.low_max, cfg1.high_min) == (DEFAULT_THRESHOLDS.low_max, DEFAULT_THRESHOLDS.high_min)
     assert db.calls == 1
 
     # 2. Subsequent call within cache TTL -> returns cached config without querying DB

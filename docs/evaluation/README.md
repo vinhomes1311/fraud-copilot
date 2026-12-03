@@ -1,17 +1,19 @@
 # Báo cáo đánh giá hệ thống
 
-Đo ngày 02/12/2026 trên model `xgb-20261121163243`, ngưỡng phân luồng
-LOW < 0.0072 ≤ MEDIUM < 0.30 ≤ HIGH (chọn trên validation, `recommended_triage`).
-Báo cáo trả lời các mục chất lượng phân luồng, phân tích bỏ sót, latency, fail-safe
-và phát hiện lúc chạy với nhãn về trễ trong đề (mục 4.2 và 6).
+Mục 1, 2 và 6 dùng model hiện tại `xgb-20261203101721` (đo ngày 03/12/2026), ngưỡng
+phân luồng LOW < 0.004 ≤ MEDIUM < 0.50 ≤ HIGH (chọn trên validation, `recommended_triage`).
+Mục 3–5 được đo ngày 02/12/2026 với model trước (`xgb-20261121163243`, ngưỡng 0.0072 / 0.30):
+model mới chỉ thêm 5 feature đọc từ 2 giao dịch gần nhất nên latency và fail-safe không đổi
+về bản chất; mục 5 cần chạy lại simulator với model mới để có số lúc chạy.
 
 | Mục | Kết quả chính |
 |---|---|
-| [1. Chất lượng phân luồng](#1-chất-lượng-phân-luồng) | Test: 0.744% giao dịch vào review, bắt 98.3% gian lận, precision 51% |
-| [2. Gian lận bị bỏ sót](#2-gian-lận-bị-bỏ-sót) | 36/2.145 gian lận bị xếp LOW; chúng giống giao dịch thường của chính thẻ |
+| [1. Chất lượng phân luồng](#1-chất-lượng-phân-luồng) | Test: 0.753% giao dịch vào review, bắt 98.9% gian lận, precision 51% |
+| [2. Gian lận bị bỏ sót](#2-gian-lận-bị-bỏ-sót) | 23/2.145 gian lận bị xếp LOW (model trước: 36); đa số là giao dịch nhỏ, giống thói quen của thẻ |
 | [3. Latency và khả năng xử lý](#3-latency-và-khả-năng-xử-lý) | p95 28–41 ms ở 20–40 TPS; tối đa khoảng 109 giao dịch/giây với 2 worker |
 | [4. Fail-safe](#4-fail-safe) | 240/240 đầu vào sai hoặc lỗi ML bị chặn, 0 bị xếp LOW |
-| [5. Phát hiện lúc chạy](#5-phát-hiện-lúc-chạy-với-nhãn-về-trễ) | 171.650 giao dịch có nhãn: recall 92.9% với ngưỡng cũ, 100% (20/20) với ngưỡng đúng |
+| [5. Phát hiện lúc chạy](#5-phát-hiện-lúc-chạy-với-nhãn-về-trễ) | 171.650 giao dịch có nhãn: recall 92.9% với ngưỡng cũ, 100% (20/20) với ngưỡng 0.0072 / 0.30 |
+| [6. Thử nghiệm cải thiện model](#6-thử-nghiệm-cải-thiện-model) | Thêm feature giao dịch liền trước, bỏ tháng/ngày: test PR-AUC 0.9766 → 0.9827 |
 
 ## 1. Chất lượng phân luồng
 
@@ -21,65 +23,62 @@ và phát hiện lúc chạy với nhãn về trễ trong đề (mục 4.2 và 6
 |---|---:|---:|
 | Khoảng thời gian | 03/04 → 21/06/2020 (78.8 ngày) | 21/06 → 31/12/2020 (193.5 ngày) |
 | Giao dịch / gian lận | 194.502 / 1.133 | 555.719 / 2.145 |
-| LOW: giao dịch (tỉ lệ) / gian lận | 192.556 (99.00%) / 12 | 551.582 (99.26%) / 36 |
-| MEDIUM: giao dịch (tỉ lệ) / gian lận | 811 (0.42%) / 24 | 1.988 (0.36%) / 93 |
-| HIGH: giao dịch (tỉ lệ) / gian lận | 1.135 (0.58%) / 1.097 | 2.149 (0.39%) / 2.016 |
-| **Medium + High: số case** | 1.946 (1.00%) · 24.7/ngày | **4.137 (0.744%) · 21.4/ngày** |
-| Ngân sách 1% | 1.946 | 5.558 (dùng 74%) |
-| **Recall Medium + High** | 98.94% | **98.32%** (2.109/2.145) |
-| **Precision Medium + High** | 57.6% | **51.0%** (2.028 báo nhầm) |
-| Gian lận bị xếp LOW | 12 | **36** |
-| HIGH: recall / precision | 96.8% / 96.7% | 94.0% / 93.8% |
-| Xếp hạng Top 1%: recall / precision | 98.94% / 57.6% | 98.97% / 38.2% |
+| LOW: giao dịch / gian lận | 192.557 / 8 | 551.535 / 23 |
+| MEDIUM: giao dịch / gian lận | 829 / 29 | 2.139 / 123 |
+| HIGH: giao dịch / gian lận | 1.116 / 1.096 | 2.045 / 1.999 |
+| **Medium + High: số case** | 1.945 (1.00%) · 24.7/ngày | **4.184 (0.753%) · 21.6/ngày** |
+| Ngân sách 1% | 1.946 | 5.558 (dùng 75%) |
+| **Recall Medium + High** | 99.29% | **98.93%** (2.122/2.145) |
+| **Precision Medium + High** | 57.8% | **50.7%** |
+| Gian lận bị xếp LOW | 8 | **23** (model trước: 36) |
+| HIGH: recall / precision | 96.7% / 98.2% | 93.2% / 97.8% |
+| Xếp hạng Top 1%: recall / precision | 99.29% / 57.8% | 99.11% / 38.3% |
 
-- Trên test, hàng đợi review chỉ dùng 74% ngân sách. Nếu dùng đủ 1% (xếp hạng Top 1%) sẽ bắt thêm 14 gian lận (2.123 so với 2.109), đổi lại 1.421 case review nữa. Muốn hạ `low_max` để dùng hết ngân sách thì phải chọn lại trên validation, không chọn theo test.
-- HIGH gần như toàn gian lận (precision 94%), nên analyst có thể xử lý HIGH trước, MEDIUM sau.
+- So với model trước ở cùng khối lượng review (0.744% → 0.753%): recall Medium + High
+  98.32% → 98.93%, số gian lận bị xếp LOW 36 → 23, HIGH chính xác hơn (precision 93.8% → 97.8%).
+- Hàng đợi review vẫn dùng khoảng 75% ngân sách 1%; muốn hạ `low_max` để dùng hết thì
+  phải chọn lại trên validation, không chọn theo test.
 
 ## 2. Gian lận bị bỏ sót
 
-Trong 2.145 gian lận của test:
-- **36** bị xếp LOW, tức không vào hàng đợi review.
-- 129 có xác suất dưới ngưỡng F1 0.30, nhưng 93 trong số đó vẫn vào review ở mức MEDIUM.
+Trong 2.145 gian lận của test, **23** bị xếp LOW. 146 có xác suất dưới ngưỡng F1 0.50,
+nhưng 123 trong số đó vẫn vào review ở mức MEDIUM.
 
 | | HIGH (bắt và ưu tiên) | MEDIUM (bắt) | LOW (bỏ sót) |
 |---|---:|---:|---:|
-| Số gian lận | 2.016 | 93 | 36 |
-| Xác suất trung vị | 0.9996 | 0.083 | 0.0018 |
-| Số tiền trung vị | $503.51 | $95.52 | $51.77 |
-| Tỉ lệ dưới $20 | 14.8% | 33.3% | 25.0% |
-| Tỉ lệ lúc 22h–03h | 85.8% | 65.6% | 44.4% |
-| Số tiền so với trung bình 7 ngày của thẻ (trung vị) | 2.82× | 0.97× | 0.60× |
-| Giao dịch trong 24h trước (trung vị) | 4 | 3 | 2 |
-| Thẻ chưa có giao dịch trước đó | 0.8% | 0% | 0% |
-| Danh mục nhiều nhất | shopping_net, grocery_pos, misc_net | food_dining, misc_pos, home | personal_care (9), travel (5), food_dining, kids_pets, misc_net (4) |
+| Số gian lận | 1.999 | 123 | 23 |
+| Xác suất trung vị | 0.9999 | 0.121 | 0.0005 |
+| Số tiền trung vị | $493.98 | $111.17 | $21.42 |
+| Tỉ lệ dưới $20 | 14.8% | 28.5% | 34.8% |
+| Tỉ lệ lúc 22h–03h | 85.8% | 65.9% | 43.5% |
+| Số tiền so với trung bình 7 ngày của thẻ (trung vị) | 2.79× | 1.34× | 0.59× |
+| Giao dịch trong 24h trước (trung vị) | 4 | 2 | 1 |
+| Danh mục nhiều nhất | shopping_net, grocery_pos, misc_net | misc_net, personal_care, food_dining | personal_care (6), travel (5), health_fitness (3) |
 
 Recall Medium + High thấp nhất theo nhóm:
 
 | Danh mục | Recall | Số tiền | Recall | Giờ | Recall |
 |---|---:|---|---:|---|---:|
-| personal_care | 87.1% (61/70) | $20–100 | 91.5% (129/141) | 12h–17h | 92.2% (95/103) |
-| travel | 87.5% (35/40) | < $20 | 97.3% (330/339) | 06h–11h | 94.0% (78/83) |
-| food_dining | 92.6% (50/54) | $100–500 | 99.0% (623/629) | 18h–23h | 98.5% (1.187/1.205) |
-| kids_pets | 93.8% (61/65) | ≥ $500 | 99.1–99.3% | 00h–05h | 99.3% (749/754) |
-
-Yếu tố SHAP kéo điểm xuống nhiều nhất, đếm trong 3 yếu tố âm lớn nhất của mỗi ca bỏ sót: `category` (23/36), `transaction_hour` (20), `sum_amt_24h` (20), `amt` (12), `customer_age` (9).
+| travel | 87.5% (35/40) | $20–100 | 94.3% (133/141) | 12h–17h | 94.2% (97/103) |
+| personal_care | 91.4% (64/70) | < $20 | 97.6% (331/339) | 06h–11h | 96.4% (80/83) |
+| health_fitness | 94.2% (49/52) | ≥ $1.000 | 99.3% (274/276) | 18h–23h | 99.0% (1.193/1.205) |
+| food_dining | 96.3% (52/54) | $100–1.000 | 99.6% | 00h–05h | 99.7% (752/754) |
 
 Ví dụ các ca bỏ sót có xác suất cao nhất:
 
 | Thời điểm | Số tiền | Danh mục | Xác suất | Yếu tố kéo xuống |
 |---|---:|---|---:|---|
-| 02/07 04:12 | $132.33 | food_dining | 0.00720 | sum_amt_24h, transaction_hour, std_amt_7d |
-| 27/06 22:39 | $135.82 | food_dining | 0.00688 | amt, time_since_last_trans_sec, customer_age |
-| 10/12 23:47 | $261.03 | home | 0.00638 | sum_amt_24h, time_since_last_trans_sec, std_amt_7d |
-| 12/08 03:35 | $913.68 | shopping_net | 0.00623 | customer_age, category, sum_amt_24h |
-| 20/09 09:22 | $879.72 | misc_net | 0.00591 | transaction_hour, category, city_pop |
+| 29/06 23:16 | $8.85 | travel | 0.00346 | max_amt_7d, category, amt_to_max_7d_ratio |
+| 10/07 22:50 | $19.05 | kids_pets | 0.00341 | prev_amt, avg_amt_7d, max_amt_7d |
+| 13/07 23:57 | $139.84 | food_dining | 0.00312 | amt, sum_amt_24h, customer_age |
+| 27/08 22:48 | $20.91 | personal_care | 0.00309 | max_amt_7d, avg_amt_7d, amt |
+| 23/08 07:00 | $1,054.16 | shopping_net | 0.00193 | transaction_hour, sum_amt_24h, customer_age |
 
-**Nhận xét.** Gian lận được bắt chủ yếu là giao dịch lớn lúc đêm khuya, gấp nhiều lần mức chi tiêu thường của thẻ; đây là mẫu gian lận nổi bật trong Sparkov. Các ca bỏ sót ngược lại: số tiền vừa phải, thấp hơn mức trung bình 7 ngày của chính thẻ, xảy ra ban ngày, ở những danh mục ít gặp gian lận. Nói cách khác, chúng giống giao dịch bình thường của thẻ, và model hiện có không có tín hiệu để tách chúng ra.
-
-Hướng có thể thử, chưa làm:
-- Dùng phần ngân sách review còn dư, chọn trên validation.
-- Thêm feature "lần đầu mua ở danh mục này" hoặc tỉ lệ gian lận theo danh mục/merchant, tính từ dữ liệu quá khứ.
-- Dữ liệu là tổng hợp, nên không suy ra trực tiếp cho giao dịch thật (ASM-01).
+**Nhận xét.** Gian lận được bắt chủ yếu là giao dịch lớn lúc đêm, gấp nhiều lần mức chi
+tiêu thường của thẻ. Các ca bỏ sót còn lại phần lớn là **giao dịch nhỏ** (trung vị $21,
+35% dưới $20), thấp hơn mức trung bình của chính thẻ và thường là giao dịch đầu tiên trong
+ngày. Model mới bắt thêm 13 ca so với model trước, rải ở các mức tiền từ $20 đến $1.000
+và nhiều nhất vào buổi tối; vì vậy trong số còn sót, tỉ trọng giao dịch nhỏ tăng lên. Dữ liệu là tổng hợp, nên không suy ra trực tiếp cho giao dịch thật (ASM-01).
 
 ## 3. Latency và khả năng xử lý
 
@@ -147,6 +146,61 @@ Panel "Online Detection" trên Dashboard, tính trên 50.000 giao dịch có nh�
 ![Online detection panel](online-detection-panel.png)
 
 **Đề xuất:** cho API kiểm tra lúc khởi động. Nếu ngưỡng đang dùng khác `recommended_triage` của model đang nạp thì ghi cảnh báo, để không lặp lại việc chạy nhầm ngưỡng cũ.
+
+## 6. Thử nghiệm cải thiện model
+
+Mục tiêu: tìm cách cải thiện model trên bộ dữ liệu này, từ feature tới tham số.
+**Quy trình:** chia dữ liệu giống production (bảng feature tái tạo khớp tuyệt đối với
+`data/processed`); mọi lựa chọn chỉ dựa trên **validation**; test chỉ chạy **một lần** ở
+cuối cho 3 ứng viên. Đo nhiễu trước: chỉ đổi seed đã làm validation PR-AUC dao động
+±0.0003 và số gian lận sót trong top 1% ±2. 35 lượt train, XGBoost 8 luồng.
+
+**Feature** (validation PR-AUC, baseline production 0.98708 = trung bình 3 seed):
+
+| Thay đổi | PR-AUC | Sót top 1% | Kết luận |
+|---|---:|---:|---|
+| Thêm 5 feature giao dịch liền trước | 0.98979 (3 seed) | 10–12 | **+0.0027** |
+| Bỏ tháng và ngày trong tháng | 0.98808 | 12 | **+0.0010**: model học thuộc lịch giai đoạn train |
+| Cả hai | 0.99055 (3 seed) | 10–12 | **+0.0035**, chọn |
+| + thói quen giờ giấc 30 ngày | 0.99082 (3 seed) | 9–11 | +0.0003, trong mức nhiễu, cần nạp 30 ngày lịch sử: không chọn |
+| + cửa sổ 30 ngày, z-score số tiền | 0.9871–0.9904 | 10–12 | Không đáng kể |
+| + feature theo danh mục 30 ngày | 0.98667 | 15 | Kém hơn |
+| Bỏ `merchant` | 0.98608 | 14 | Kém hơn |
+| `merchant`/`category` dạng categorical của XGBoost thay one-hot | 0.97686 | 18 | Kém hơn nhiều |
+
+**Tham số** (trên bộ feature đã chọn, seed 42, mốc 0.99031): `subsample = colsample_bytree
+= 1.0` tốt nhất (0.99167, sót 8; không còn phụ thuộc seed); `min_child_weight = 5` 0.99104;
+`eta = 0.05` 0.99081 nhưng lâu gấp đôi; độ sâu 8 / 10, `lambda`, `gamma`, `colsample 0.5`
+nằm trong mức nhiễu; độ sâu 4 (0.98902) và bỏ trọng số lớp (`scale_pos_weight = 1`,
+0.98936) kém hơn rõ.
+
+**Test (một lần):**
+
+| | Production trước | Chỉ đổi feature | **Feature + tham số (chọn)** |
+|---|---:|---:|---:|
+| PR-AUC test | 0.97652 | 0.98135 | **0.98274** |
+| Gian lận sót trong top 1% | 26 | 19 | 20 |
+| Tỉ lệ vào review | 0.757% | 0.754% | 0.751% |
+| Recall Medium + High | 98.32% | 98.74% | **98.93%** |
+| Gian lận bị xếp LOW | 36 | 27 | **23** |
+| Ở ngưỡng F1: TP / FP / FN | 1.973 / 89 / 172 | 2.004 / 70 / 141 | 1.992 / **47** / 153 |
+
+Mức tăng trên validation (+0.0047) và test (+0.0062) cùng chiều. Trong các feature mới,
+`prev_amt` đóng góp gần hết (5.4% tổng gain, đứng thứ 4); hai feature khoảng cách và
+tốc độ gần như không dùng. Giải thích hợp lý (chưa kiểm chứng riêng): gian lận Sparkov
+đến thành chuỗi trên cùng thẻ, nên giao dịch liền trước lớn bất thường giúp bắt các giao
+dịch tiếp theo của chuỗi.
+
+Phương án chọn được train lại bằng pipeline production thành `xgb-20261203101721`
+(test PR-AUC 0.98272, Recall@Top1% 99.11%, 23 gian lận bị xếp LOW), ngưỡng mới 0.004 / 0.50
+(migration `008`). Feature lúc chạy khớp offline 100% trên 1.000 giao dịch đầu fraudTest,
+gồm cả 5 feature mới. Test đã dùng cho lần so sánh này, nên không dò thêm dựa trên test.
+
+```bash
+python ml_pipeline/experiments/exp_features.py . features.pkl          # bảng feature, ~1 phút
+python ml_pipeline/experiments/exp_run.py features.pkl results.jsonl "onehot:prod+PREV-CAL@42,7,2024"
+python ml_pipeline/experiments/exp_final.py features.pkl final.json   "A=onehot:prod" "C=onehot:prod+PREV-CAL|subsample=1.0,colsample_bytree=1.0"
+```
 
 ## Cách chạy lại
 

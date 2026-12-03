@@ -18,13 +18,19 @@ from pydantic import BaseModel, Field
 
 from fraud_common.data_version import file_data_version
 from fraud_common.schemas import JOB_SCORE_TRANSACTION, JobEnvelope, ScoreTransactionPayload, Role
-from simulator.history import HISTORY_TRACE_ID, parse_time, select_history, write_history
+from simulator.history import HISTORY_TRACE_ID, PREVIOUS_NEEDED, parse_time, select_history, write_history
 
 from ..auth import User, require_roles
 from ..state import state
 from .ingest import store_labels
 
 router = APIRouter(prefix="/demo", tags=["demo"])
+RENUMBER_CASES_SQL = """
+    UPDATE cases c SET run_number = n.rn
+    FROM (SELECT case_id, row_number() OVER (ORDER BY created_at, case_id) AS rn FROM cases) n
+    WHERE c.case_id = n.case_id AND c.run_number IS DISTINCT FROM n.rn;
+    SELECT setval('cases_run_number_seq', (SELECT coalesce(max(run_number), 0) + 1 FROM cases), false);
+"""
 demo_user = require_roles(Role.ADMIN)
 logger = logging.getLogger(__name__)
 DATASET_PATH = Path(__file__).resolve().parents[2] / "data" / "fraudTest.csv"
@@ -217,15 +223,28 @@ def _replay_start() -> datetime:
         return parse_time(next(csv.DictReader(source))["trans_date_trans_time"])
 
 
+HISTORY_RULE_KEY = "demo:history:rule"
+HISTORY_RULE = f"{HISTORY_DAYS:g}d+prev{PREVIOUS_NEEDED}"
+
+
+async def _history_rule_current() -> bool:
+    """Without Redis there is no marker to compare: keep what is loaded."""
+    if state.redis is None:
+        return True
+    return await state.redis.get(HISTORY_RULE_KEY) == HISTORY_RULE
+
+
 async def ensure_demo_history() -> int:
     """Load the card history that precedes the web replay, once per database.
 
     Training computed history features over each card's full past (fraudTest
     rows see fraudTrain). The replay starts at the first fraudTest row on an
     empty database, where every card would look new. This writes the last
-    ``HISTORY_DAYS`` of fraudTrain before that row, plus each card's last
-    earlier transaction (simulator.history). The rows are history only: not
-    scored, no case, and Reset keeps them.
+    ``HISTORY_DAYS`` of fraudTrain before that row, plus enough earlier rows for
+    every card to have its two previous transactions (simulator.history). The
+    rows are history only: not scored, no case, and Reset keeps them. A Redis
+    marker records the selection rule, so history loaded under an older rule is
+    topped up once (existing rows are skipped).
     """
     try:
         if state.db is None or not DATASET_PATH.exists() or not TRAIN_PATH.exists():
@@ -237,10 +256,12 @@ async def ensure_demo_history() -> int:
             """SELECT EXISTS (SELECT 1 FROM transactions
                               WHERE trace_id = $1 AND txn_time >= $2 AND txn_time < $3)""",
             HISTORY_TRACE_ID, window_start, start)
-        if loaded:
+        if loaded and await _history_rule_current():
             return 0
         rows = await asyncio.to_thread(select_history, [TRAIN_PATH], start, HISTORY_DAYS)
         written = await write_history(state.db, rows)
+        if state.redis is not None:
+            await state.redis.set(HISTORY_RULE_KEY, HISTORY_RULE)
         logger.info("Loaded card history for the web replay",
                     extra={"ctx": {"rows": written, "before": start.isoformat()}})
         return written
@@ -420,6 +441,9 @@ async def reset_demo_data(
             deleted_transactions = await conn.execute(
                 "DELETE FROM transactions WHERE trace_id = txn_id"
             )
+            # Remaining cases are numbered 1..n again and new ones continue from there,
+            # as the queue numbering did when it was computed per request.
+            await conn.execute(RENUMBER_CASES_SQL)
 
         await state.redis.hset(
             SIMULATOR_STATE_KEY,

@@ -31,14 +31,20 @@ async def compute_features(db: Database, tx: TransactionValidated, account_hash_
                         FILTER (WHERE txn_time >= $2::timestamptz - interval '24 hours'), 0) AS sum_amt_24h,
                COALESCE(avg((payload_masked->>'amt')::float), 0) AS avg_amt_7d,
                COALESCE(stddev_samp((payload_masked->>'amt')::float), 0) AS std_amt_7d,
-               COALESCE(max((payload_masked->>'amt')::float), 0) AS max_amt_7d,
-               -- Không giới hạn 7 ngày: lúc train, khoảng cách tới giao dịch trước
-               -- tính trên toàn bộ lịch sử thẻ (groupby().diff()).
-               (SELECT max(txn_time) FROM transactions
-                 WHERE account_hash_id = $1 AND txn_time < $2::timestamptz) AS last_txn_time
+               COALESCE(max((payload_masked->>'amt')::float), 0) AS max_amt_7d
            FROM transactions
            WHERE account_hash_id = $1 AND txn_time < $2::timestamptz
              AND txn_time >= $2::timestamptz - interval '7 days'""",
+        account_hash_id, timestamp)
+    # Hai giao dịch gần nhất của thẻ, không giới hạn 7 ngày (lúc train dùng shift/diff
+    # trên toàn bộ lịch sử thẻ). Dùng index (account_hash_id, txn_time).
+    previous = await db.rfetch(
+        """SELECT txn_time, (payload_masked->>'amt')::float AS amt,
+                  (payload_masked->>'merch_lat')::float AS merch_lat,
+                  (payload_masked->>'merch_long')::float AS merch_long
+           FROM transactions
+           WHERE account_hash_id = $1 AND txn_time < $2::timestamptz
+           ORDER BY txn_time DESC LIMIT 2""",
         account_hash_id, timestamp)
     n_1h = float(hist["n_1h"] or 0)
     n_24h = float(hist["n_24h"] or 0)
@@ -58,10 +64,9 @@ async def compute_features(db: Database, tx: TransactionValidated, account_hash_
     )
     if customer_age is not None:
         customer_age = round(customer_age, 1)
-    time_since_last = (
-        (timestamp - hist["last_txn_time"]).total_seconds()
-        if hist["last_txn_time"] is not None else -1.0
-    )
+    last = _with_utc(previous[0]["txn_time"]) if previous else None
+    time_since_last = (timestamp - last).total_seconds() if last is not None else -1.0
+    prev = _previous_transaction_features(tx, previous, timestamp, time_since_last)
     return {
         "merchant": tx.merchant,
         "category": tx.category,
@@ -81,7 +86,34 @@ async def compute_features(db: Database, tx: TransactionValidated, account_hash_
         "amt_to_max_7d_ratio": tx.amt / (max_amt_7d + 1.0),
         "transaction_hour": float(timestamp.hour),
         "transaction_dayofweek": float(timestamp.weekday()),
-        "transaction_month": float(timestamp.month),
-        "transaction_day": float(timestamp.day),
         "is_weekend": float(timestamp.weekday() in (5, 6)),
+        **prev,
     }
+
+
+def _with_utc(value):
+    if value is not None and value.tzinfo is None:
+        from datetime import timezone
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _previous_transaction_features(tx: TransactionValidated, previous, timestamp,
+                                   time_since_last: float) -> dict[str, float]:
+    """Same definitions as ml_pipeline.preprocessing.compute_historical_features (-1 = none)."""
+    features = {"prev_amt": -1.0, "amt_to_prev_ratio": -1.0, "time_since_prev2_sec": -1.0,
+                "prev_merchant_distance_km": -1.0, "speed_from_prev_kmh": -1.0}
+    if not previous:
+        return features
+    last = previous[0]
+    if last["amt"] is not None:
+        features["prev_amt"] = float(last["amt"])
+        features["amt_to_prev_ratio"] = tx.amt / (float(last["amt"]) + 1.0)
+    if len(previous) > 1:
+        features["time_since_prev2_sec"] = (timestamp - _with_utc(previous[1]["txn_time"])).total_seconds()
+    if last["merch_lat"] is not None and last["merch_long"] is not None:
+        distance = haversine_km(tx.merch_lat, tx.merch_long, float(last["merch_lat"]), float(last["merch_long"]))
+        features["prev_merchant_distance_km"] = distance
+        if time_since_last > 0:
+            features["speed_from_prev_kmh"] = distance / max(time_since_last / 3600.0, 1 / 60)
+    return features

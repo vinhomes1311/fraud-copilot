@@ -1967,7 +1967,7 @@ body { background: #fff7f8; }
   box-shadow: 0 12px 32px rgba(215, 25, 63, .34);
 }
 .app-shell.dashboard-theme .dashboard-kpis {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
   gap: 30px 16px;
   margin-top: 44px;
@@ -1996,7 +1996,7 @@ body { background: #fff7f8; }
   animation: dashboard-card-glow 7s ease-in-out infinite alternate;
 }
 .app-shell.dashboard-theme .dashboard-kpi:nth-child(2n) { top: -12px; }
-.app-shell.dashboard-theme .dashboard-kpi:nth-child(3n + 1) { top: 13px; }
+.app-shell.dashboard-theme .dashboard-kpi:nth-child(odd) { top: 13px; }
 .app-shell.dashboard-theme .dashboard-kpi:hover {
   z-index: 2;
   top: -7px;
@@ -2060,6 +2060,7 @@ body { background: #fff7f8; }
 .app-shell.dashboard-theme .ml-operations-chart .chart-axis-label { fill: #837b87; }
 .app-shell.dashboard-theme .ml-operations-chart .chart-latency { stroke: #ed1740; fill: #ed1740; }
 .app-shell.dashboard-theme .ml-operations-chart .chart-throughput { stroke: #356ae6; fill: #356ae6; }
+.app-shell.dashboard-theme .ml-operations-chart .chart-line { fill: none; }
 .app-shell.dashboard-theme .ml-operations-chart .chart-legend { fill: #615b67; }
 .app-shell.dashboard-theme .dashboard-case-row { border-color: #f0e7ea; }
 .app-shell.dashboard-theme .dashboard-case-row:hover { background: #fff7f8; }
@@ -2100,7 +2101,7 @@ body { background: #fff7f8; }
   .app-shell.dashboard-theme .dashboard-kpis { grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 30px; }
   .app-shell.dashboard-theme .dashboard-kpi,
   .app-shell.dashboard-theme .dashboard-kpi:nth-child(2n),
-  .app-shell.dashboard-theme .dashboard-kpi:nth-child(3n + 1) { top: 0; min-height: 112px; }
+  .app-shell.dashboard-theme .dashboard-kpi:nth-child(odd) { top: 0; min-height: 112px; }
   .app-shell.dashboard-theme .dashboard-kpi:hover { top: -4px; }
   .app-shell.dashboard-theme .dashboard-grid { gap: 14px; margin-top: 34px; }
 }
@@ -3249,3 +3250,19 @@ body { background: #fff7f8; }
 @media (max-width: 760px) {
   .manual-review-actions { grid-template-columns: 1fr; }
 }
+
+/* P95 processing latency inside the admin "Model Service Latency & Throughput" panel. */
+.ml-operations-kpi { display: flex; align-items: flex-start; gap: 12px; margin-top: 14px; padding: 14px 16px; border: 1px solid #e8e9ef; border-radius: 12px; background: #fafbfc; }
+.ml-operations-kpi small, .ml-operations-kpi span { display: block; color: #858b9b; font-size: 10px; line-height: 1.4; }
+.ml-operations-kpi strong { display: block; margin: 4px 0 2px; color: #303547; font: 700 22px "Space Grotesk"; letter-spacing: -.4px; }
+.ml-operations-kpi strong.over-target { color: #c34850; }
+
+/* Model latency / throughput charts, drawn like "Cases per Second". */
+.ml-series-chart { position: relative; overflow-x: auto; overflow-y: hidden; }
+.ml-series-chart + .ml-series-chart { margin-top: 6px; padding-top: 8px; border-top: 1px dashed #eee8ec; }
+.ml-series-chart svg { display: block; width: 100%; min-width: 500px; height: auto; }
+.ml-chart-line { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.ml-series-chart[data-series="latency"] .ml-chart-line { filter: drop-shadow(0 2px 3px rgba(181, 66, 103, .2)); }
+.ml-series-chart[data-series="throughput"] .ml-chart-line { filter: drop-shadow(0 2px 3px rgba(80, 96, 180, .2)); }
+.simulator-chart-active-point.ml-chart-active-throughput { stroke: #6474c9; }
+.ml-chart-tooltip { width: auto; min-width: 130px; }
