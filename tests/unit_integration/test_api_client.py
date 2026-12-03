@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -55,12 +56,25 @@ def test_activity_insight_requires_consistent_counts_and_preserves_missing_histo
     assert available_insights(evidence) == {}
     evidence['EV-FEATURE-txn_count_24h'] = {'value': 5}
     insight = available_insights(evidence)['activity_concentration']
-    assert '3 of the 5 transactions' in insight.deduction
+    assert 'Most of the transactions' in insight.deduction
     assert set(insight.evidence) == {'EV-FEATURE-trans_count_1h', 'EV-FEATURE-txn_count_24h'}
+    assert insight.evidence['EV-FEATURE-trans_count_1h'].endswith('3.')
+    assert insight.evidence['EV-FEATURE-txn_count_24h'].endswith('5.')
     assert 'retries from separate purchases' in insight.next_check
     evidence['EV-FEATURE-trans_count_1h'] = {'value': 0}
     evidence['EV-FEATURE-txn_count_24h'] = {'value': 0}
     assert 'activity_outside_daily_window' in available_insights(evidence)
+
+
+def test_insight_about_weekly_maximum_cites_explicit_gap_evidence():
+    gap = 'EV-MAX-7D-GAP'
+    evidence = {gap: {'text': 'No valid positive prior-7-day maximum.'}, 'EV-AMOUNT': {'value': 150}}
+    insight = available_insights(evidence)['weekly_maximum_gap']
+    assert insight.evidence[gap] == evidence[gap]['text']
+    prose = f'{insight.deduction} {insight.decision_relevance} {insight.next_check}'
+    assert not re.search(r'\d', prose.replace('7 days', ''))
+    assert 40 <= len(prose.split()) <= 75
+    assert insight.next_check.startswith('If ')
 
 
 class APITests(unittest.IsolatedAsyncioTestCase):
@@ -191,8 +205,11 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([item['id'] for item in prompt['insights']], [choice, 'shared_amount_signal'])
                 insight = result.brief.model_dump()['insight']
                 self.assertEqual(insight['id'], choice)
-                self.assertIn('about 2.67×', insight['deduction'])
-                self.assertIn('below the recorded 7-day maximum of 175.43', insight['deduction'])
+                self.assertIn('above the average from the previous 7 days', insight['deduction'])
+                self.assertIn('below the recorded maximum for that window', insight['deduction'])
+                self.assertNotIn('155.02', insight['deduction'])
+                self.assertTrue(insight['evidence']['EV-AMOUNT'].endswith('155.02.'))
+                self.assertTrue(insight['evidence']['EV-FEATURE-max_amt_7d'].endswith('175.43.'))
                 self.assertIn('single transaction', insight['next_check'])
                 self.assertIn('EV-FEATURE-txn_count_24h', insight['evidence'])
                 self.assertIn('changes with the comparison window', insight['decision_relevance'])

@@ -13,7 +13,7 @@ from .fallback import describe_signal, insights_from_context
 from .rag import Chunk
 
 PROMPT_VERSION = "grounded-kaggle-sparkov-v12-explained-brief-en"
-GROUNDED_SELECTION_PROMPT_VERSION = "grounded-kaggle-sparkov-v32-selection-en"
+GROUNDED_SELECTION_PROMPT_VERSION = "grounded-kaggle-sparkov-v33-selection-en"
 
 
 @dataclass
