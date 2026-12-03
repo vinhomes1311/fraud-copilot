@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from datetime import date, datetime, timedelta, timezone
 import hashlib
-import re
 import secrets
 import smtplib
 from email.message import EmailMessage

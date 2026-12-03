@@ -3,6 +3,7 @@ import math
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
+import pandas as pd
 import pytest
 
 from fraud_common.schemas import TransactionValidated
@@ -129,13 +130,7 @@ def test_served_model_scores_on_one_thread(monkeypatch):
 
 
 def test_inference_predict_with_artifact():
-    from ml_pipeline.model import load_artifact
-
-    # Check if real artifact exists, test real prediction
-    try:
-        load_artifact("data/models/fraud_xgboost.joblib")
-    except Exception:
-        pytest.skip("Model artifact not found; skipping live artifact prediction test")
+    from scoring_worker.pipeline.inference import _artifact
 
     sample_features = {
         "amt": 95.0,
@@ -161,10 +156,21 @@ def test_inference_predict_with_artifact():
     }
 
     with patch.dict("os.environ", {"MODEL_ARTIFACT_PATH": "data/models/fraud_xgboost.joblib"}):
-        from scoring_worker.pipeline.inference import _artifact
         _artifact.cache_clear()
-        out = predict(sample_features)
-        assert 0.0 <= out.raw_model_score <= 1.0
-        assert 0.0 <= out.calibrated_prob <= 1.0
-        assert out.model_version is not None
-        assert len(out.explanations) > 0
+        try:
+            artifact = _artifact()
+            pipeline = artifact["pipeline"]
+            frame = pd.DataFrame([sample_features]).reindex(columns=artifact["feature_columns"])
+            expected_score = float(pipeline.predict_proba(frame)[0, 1])
+            preprocessor = pipeline.named_steps["preprocessor"]
+            with patch.object(preprocessor, "transform", wraps=preprocessor.transform) as transform:
+                out = predict(sample_features)
+            assert transform.call_count == 1
+            assert out.raw_model_score == expected_score
+            assert out.calibrated_prob == float(artifact["calibrator"].transform([expected_score])[0])
+            assert out.model_version == artifact["model_version"]
+            assert out.explanations
+        except FileNotFoundError:
+            pytest.skip("Model artifact not found; skipping live artifact prediction test")
+        finally:
+            _artifact.cache_clear()

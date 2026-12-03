@@ -20,7 +20,7 @@ to the existing Space:
 
 ```powershell
 hf auth login
-hf upload vinhhomes1311/fraud-copilot .\hf-space . --repo-type space
+hf upload vinhomes1311/fraud-copilot .\docs\examples\hf-space . --repo-type space
 ```
 
 The Space is public, so everything uploaded here is visible to anyone. Do not

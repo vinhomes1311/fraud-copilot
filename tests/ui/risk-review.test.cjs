@@ -463,6 +463,39 @@ test('simulator updates only refresh an authenticated tab', async () => {
   assert.equal(requests.length, beforeUpdate + 1);
 });
 
+test('admin monitoring honors its polling interval during simulator replay', async () => {
+  const simulator = { offset: 0, tps: 10, version: 1, running: true, open_cases_per_second: 1 };
+  const { element, sandbox, requests, receiveSimulatorState } = openDashboard({ respond: (path) => {
+    if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role: 'admin' });
+    if (path.includes('/demo/simulator?')) return jsonResponse(simulator);
+    if (path.endsWith('/admin/queues')) return jsonResponse({ ml_jobs: 0, llm_jobs: 0, case_events: 0 });
+    return jsonResponse({});
+  } });
+  let now = 120000;
+  sandbox.Date = class extends Date { static now() { return now; } };
+  await element('#login-form').handlers.submit({
+    preventDefault() {}, currentTarget: { username: 'admin', password: 'synthetic' },
+  });
+  await new Promise(setImmediate);
+  const afterLogin = requests.length;
+
+  now += 6000;
+  receiveSimulatorState({ ...simulator, offset: 10 });
+  await new Promise(setImmediate);
+  assert.equal(requests.length, afterLogin);
+
+  now += 25000;
+  receiveSimulatorState({ ...simulator, offset: 20 });
+  await new Promise(setImmediate);
+  assert.deepEqual(requests.slice(afterLogin).map(({ path }) => path), [
+    '/api/v1/monitoring/services', '/api/v1/admin/queues',
+  ]);
+
+  const beforeManualRefresh = requests.length;
+  await element('#refresh-button').handlers.click({ type: 'click' });
+  assert.equal(requests.length - beforeManualRefresh, 6);
+});
+
 test('model details show input data, prompt and playbook versions for traceability', () => {
   const html = view.renderTechnicalDetails({ ...example, data_version: 'fraudTest.csv@sha256:abc123',
     trace_id: 'trace-<1>', brief_status: 'READY', brief_model: 'gemini', prompt_version: 'v11',

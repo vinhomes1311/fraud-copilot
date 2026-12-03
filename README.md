@@ -6,7 +6,7 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 
 > **Trạng thái hiện tại:** hạ tầng giao tiếp, hợp đồng dữ liệu, retry/timeout,
 > circuit breaker, RBAC, audit log, metrics và dashboard đã có implementation. LLM hỗ trợ
-> API online, Ollama và stub; phần chấm điểm ML vẫn là implementation demo.
+> API online, Ollama và stub. Scoring Worker dùng artifact XGBoost có sẵn trong repo.
 > Để chấm và trải nghiệm dự án, bắt đầu với [chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker).
 
 ## Mục lục
@@ -21,9 +21,8 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 - [Simulator](#simulator)
 - [Cấu hình](#cấu-hình)
 - [Observability](#observability)
-- [Test](#test)
+- [Test và benchmark](#test-và-benchmark)
 - [Cơ chế xử lý lỗi](#cơ-chế-xử-lý-lỗi)
-- [Các phần cần thay thế](#các-phần-cần-thay-thế)
 - [Cấu trúc thư mục](#cấu-trúc-thư-mục)
 
 ## Kiến trúc
@@ -173,12 +172,13 @@ và [tài liệu adapter](docs/llm/api-adapter.md) để xử lý lỗi API.
 Dashboard được serve bởi Analyst API tại `/`. Giao diện được phân theo role:
 
 - **Analyst:** tổng quan case, review queue, lịch sử quyết định và manual review.
-- **Risk Lead:** review queue, Risk Analytics, lịch sử quyết định và audit log để
-  xử lý case escalated.
-- **Admin:** System Monitoring, Fault Injection, quản lý tài khoản và lịch sử đăng nhập.
+- **Risk Lead:** review queue, Risk Analytics, lịch sử quyết định và manual review.
+  Các case được chuyển lên nằm trong **Risk Analytics → Escalated Cases**.
+- **Admin:** System Monitoring, Fault Injection, quản lý tài khoản, lịch sử đăng nhập và audit log.
+  Để chạy giao dịch mô phỏng, chọn **Run Simulator** trong panel **Cases per Second** của System Monitoring.
 
-Các biểu đồ drift, hiệu năng model, hàng đợi và trạng thái service chỉ hiển thị
-cho Admin. Analyst và Risk Lead chỉ dùng các màn hình nghiệp vụ của họ.
+Admin xem hiệu năng model, hàng đợi và trạng thái service trong System Monitoring.
+Risk Lead xem thêm Data & Score Drift trong Risk Overview.
 
 Trang Review queue hỗ trợ:
 
@@ -488,23 +488,6 @@ Quy trình benchmark model/LLM xem [docs/benchmarks/README.md](docs/benchmarks/R
 - Giao dịch và brief không đưa nhãn `is_fraud` vào luồng suy luận; transaction
   hiển thị cho analyst đã được che PII.
 
-## Các phần cần thay thế
-
-Playbook LLM/RAG đã được điều chỉnh cho dataset `kartik2112/fraud-detection`.
-Xem [ánh xạ cột, nguồn và giới hạn suy luận](docs/playbooks/kaggle-dataset.md).
-
-| File | Hiện tại | Cần thay bằng |
-|---|---|---|
-| `scoring_worker/pipeline/inference.py` | Điểm giả theo công thức | Model và calibrator từ Model Store |
-| `scoring_worker/pipeline/features.py` | Một số feature đơn giản | Feature engineering production |
-| `llm_worker/llm_client.py`, `api_client.py` | API online, Ollama hoặc stub | Đánh giá model trên case đại diện |
-| `llm_worker/rag.py` | Playbook được phê duyệt; semantic retrieval cho Ollama | Mở rộng retrieval khi KB lớn hơn |
-| `llm_worker/grounding.py` | Kiểm tra citation cơ bản | Kiểm chứng số liệu và grounding sâu hơn |
-| `analyst_api/auth.py` | User table | Password hash scrypt và JWT |
-
-Khi thay implementation, giữ nguyên interface và schema trong
-`fraud_common/schemas.py` để không phá vỡ contract giữa các service.
-
 ## Cấu trúc thư mục
 
 ```text
@@ -516,15 +499,14 @@ simulator/         replay dataset hoặc dữ liệu tổng hợp
 db/                PostgreSQL schema khởi tạo
 nginx/             gateway và routing
 prometheus/        Prometheus scrape config
-static/            dashboard frontend
-static/media/      media assets served by the dashboard
+static/            dashboard frontend và media
 docs/llm/          hướng dẫn LLM local, demo và API tùy chọn
 docs/benchmarks/   quy trình benchmark, kiến trúc và reference
 docs/playbooks/    giải thích playbook, dataset và điều kiện áp dụng
+docs/examples/     notebook thử nghiệm và demo tĩnh Hugging Face
 benchmarks/        script benchmark; fixtures/ và config/ được version
 knowledge/         playbook đang dùng khi chạy worker
 reports/           baseline CI và report local được Git ignore
-notebooks/         exploratory data preprocessing and ML notebooks
 tests/             test được chia theo các job CI: unit_integration, ml_evaluation, e2e_smoke
 ```
 ## Tổ chức tài liệu và dữ liệu local

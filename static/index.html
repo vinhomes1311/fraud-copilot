@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#e9e5e0" />
     <title>Fraud Copilot | Risk operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=role-workspaces-1" />
+    <link rel="stylesheet" href="/static/styles.css?v=simulator-controls-2" />
   </head>
   <body>
     <div id="toast" class="toast" role="status"></div>
@@ -142,7 +142,16 @@
               <article class="dashboard-panel dashboard-simulator-panel">
                 <div class="dashboard-panel-heading"><div><h4>Cases per Second</h4><p>Open cases per second by risk level · last 5 minutes.</p></div></div>
                 <div id="dashboard-simulator-chart" class="dashboard-simulator-chart" role="status">Waiting for simulator data...</div>
-                <div id="admin-simulator-controls" class="admin-simulator-controls"></div>
+                <div class="admin-simulator-controls">
+                  <label class="simulator-rate">
+                    Target <input id="simulator-tps" type="number" min="1" max="1000" step="1" value="10" inputmode="numeric" aria-label="Target transaction rate per second">
+                    <span>transactions / sec</span>
+                    <small id="simulator-actual-tps" class="simulator-actual-tps">New cases (5-sec avg): 0 / sec</small>
+                  </label>
+                  <button id="load-test-batch" class="primary-button"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none" /></svg>Run Simulator</button>
+                  <button id="reset-demo-data" class="secondary-button" title="Delete simulator-generated data and replay from the beginning"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8" /><path d="M3 3v5h5" /></svg>Reset &amp; replay</button>
+                  <p id="simulator-error" class="simulator-error hidden" role="alert"></p>
+                </div>
               </article>
               <article class="dashboard-panel dashboard-ml-operations-panel">
                 <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 60 minutes.</p></div><span class="chart-live-indicator">Prometheus</span></div>
@@ -333,8 +342,12 @@
               <article class="kpi-card"><div class="kpi-icon orange"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4" /><path d="M12 16h.01" /></svg></div><div><small>High priority</small><strong id="high-count">—</strong><span class="trend orange-text">Needs attention</span></div></article>
               <article class="kpi-card"><div class="kpi-icon orange"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4" /><path d="M12 16h.01" /></svg></div><div><small>Medium priority</small><strong id="medium-count">—</strong><span class="trend orange-text">Needs review</span></div></article>
             </div>
-            <div class="section-heading"><div><h3 id="queue-title">Priority cases</h3><p id="queue-description">Cases are sorted by model confidence.</p></div><div class="section-actions"><label class="simulator-rate">Target <input id="simulator-tps" type="number" min="1" max="1000" step="1" value="10" inputmode="numeric" aria-label="Target transaction rate per second"><span>transactions / sec</span><small id="simulator-actual-tps" class="simulator-actual-tps">New cases (5-sec avg): 0 / sec</small></label><button id="load-test-batch" class="primary-button"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none" /></svg>Run Simulator</button><button id="reset-demo-data" class="secondary-button reset-demo-button" title="Delete simulator-generated data and replay from the beginning"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8" /><path d="M3 3v5h5" /></svg>Reset &amp; replay</button><button id="export-button" class="secondary-button"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 20h14" /></svg>Export view</button></div></div>
-            <p id="simulator-error" class="simulator-error hidden" role="alert"></p>
+            <div class="section-heading">
+              <div><h3 id="queue-title">Priority cases</h3><p id="queue-description">Cases are sorted by model confidence.</p></div>
+              <div class="section-actions">
+                <button id="export-button" class="secondary-button"><svg class="symbol-icon button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 20h14" /></svg>Export view</button>
+              </div>
+            </div>
             <section class="queue-card">
               <div class="toolbar filter-toolbar">
                 <label class="search-wrap"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="search-input" placeholder="Search case ID or transaction..." aria-label="Search cases" /></label>
@@ -436,6 +449,6 @@
       <div id="detail-content" class="detail-page-content"></div>
     </aside>
     <script src="/static/risk-review.js?v=probability-display-1"></script>
-    <script src="/static/app.js?v=session-restore-2"></script>
+    <script src="/static/app.js?v=monitoring-refresh-1"></script>
   </body>
 </html>

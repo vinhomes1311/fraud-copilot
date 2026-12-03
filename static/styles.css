@@ -585,12 +585,9 @@ body::after {
   background: #fff;
 }
 .simulator-rate input:focus { outline: 2px solid #d7193f33; border-color: #d7193f; }
-.section-actions .primary-button,
 .section-actions .secondary-button {
   white-space: nowrap;
 }
-.section-actions .reset-demo-button { border-color: #efc5cc; color: #b4233c; }
-.section-actions .reset-demo-button:hover { border-color: #e4a4b0; background: #fff1f3; color: #9e1d33; }
 .secondary-button {
   border-color: #e0dce8;
   border-radius: 13px;
@@ -787,15 +784,13 @@ body {
   box-shadow: 0 0 0 3px #d7193f18;
 }
 
-.login-card .primary-button,
-.section-actions .primary-button {
+.login-card .primary-button {
   background: #d7193f;
   color: #fff;
   box-shadow: 0 7px 16px #d7193f24;
 }
 
-.login-card .primary-button:hover,
-.section-actions .primary-button:hover {
+.login-card .primary-button:hover {
   background: #bd1235;
 }
 
@@ -854,14 +849,6 @@ body {
 .kpi-card strong { color: #25242a; }
 
 .section-heading p { color: #73747d; }
-.section-actions .primary-button {
-  border-radius: 11px;
-  transition: background .18s ease, transform .18s ease, box-shadow .18s ease;
-}
-.section-actions .primary-button:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 9px 20px #d7193f30;
-}
 
 .secondary-button {
   border-color: #e4dfe1;
@@ -3107,11 +3094,33 @@ body { background: #fff7f8; }
 .admin-queue-stats strong { color: #303547; font: 700 22px "Space Grotesk"; }
 .admin-simulator-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .admin-simulator-controls .simulator-rate { margin-right: auto; }
+.admin-simulator-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 39px;
+  padding: 9px 13px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.admin-simulator-controls .button-icon { margin-right: 0; }
+.admin-simulator-controls .primary-button.warn {
+  border: 1px solid #efc5cc;
+  background: #fff1f3;
+  color: #a91332;
+  box-shadow: none;
+}
+.admin-simulator-controls .primary-button.warn:hover { background: #fce1e7; }
 #audit-log-body code { display: block; max-width: 460px; overflow-wrap: anywhere; white-space: normal; color: #657087; font-size: 10px; }
 @media (max-width: 560px) {
   .admin-queue-stats { grid-template-columns: 1fr; }
   .admin-simulator-controls { align-items: stretch; flex-direction: column; }
   .admin-simulator-controls .simulator-rate { margin-right: 0; }
+  .admin-simulator-controls button { min-height: 44px; }
 }
 @media (max-width: 640px) {
   .account-create-form { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; }
