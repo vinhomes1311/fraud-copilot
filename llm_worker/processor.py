@@ -8,14 +8,16 @@ from typing import Any
 
 from fraud_common.config import get_settings
 from fraud_common.db import Database
+from fraud_common.faults import LLMFaultProvider
 from fraud_common.metrics import BREAKER_STATE, BRIEFS, STAGE_SECONDS
 from fraud_common.resilience import CircuitBreaker
-from fraud_common.schemas import BriefStatus, GenerateBriefPayload, JobEnvelope
+from fraud_common.schemas import BriefStatus, GenerateBriefPayload, JobEnvelope, RiskLevel
 from fraud_common.worker import NonRetryableError
 
 from .fallback import rule_based_brief
 from .grounding import check_grounding
 from .llm_client import get_llm_client
+from .playbook import load_snapshot
 from .rag import get_retriever, playbook_version
 
 log = logging.getLogger(__name__)
@@ -41,22 +43,34 @@ class CaseNotReady(Exception):
 
 
 class BriefProcessor:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, http=None,
+                 llm_faults: LLMFaultProvider | None = None) -> None:
         s = get_settings()
         self.s = s
         self.db = db
-        self.retriever = get_retriever()
+        playbook = None
+        if s.llm_provider in ('api', 'ollama'):
+            from .local_integration import KB_PATH
+            playbook = load_snapshot(KB_PATH)
+        self.retriever = get_retriever(playbook=playbook, http=http)
         self.playbook_version = playbook_version(self.retriever)
-        self.llm = get_llm_client()
+        self.llm = get_llm_client(playbook=playbook, http=http)
+        self.llm_faults = llm_faults
         self.breaker = CircuitBreaker(s.breaker_failure_threshold, s.breaker_reset_s)
 
     async def handle(self, env: JobEnvelope) -> None:
         p = GenerateBriefPayload.model_validate(env.payload)
+        if p.risk_level == RiskLevel.LOW:
+            await self._skip_low(p.case_id, env.job_id)
+            return
         if not await self._set_status(p.case_id, BriefStatus.RUNNING,
                                       attempts=env.attempts + 1, generation_id=env.job_id):
             return  # Superseded generation or completed duplicate delivery.
 
         ctx = await self._load_context(p.case_id)
+        if ctx['risk_level'] == RiskLevel.LOW:
+            await self._skip_low(p.case_id, env.job_id)
+            return
 
         with STAGE_SECONDS.labels("rag").time():
             chunks = await asyncio.wait_for(
@@ -64,11 +78,14 @@ class BriefProcessor:
 
         # Timeout + circuit breaker bao quanh lời gọi LLM
         async def _call_llm():
-            return await asyncio.wait_for(self.llm.generate(ctx, chunks), self.s.llm_job_timeout_s)
+            if self.llm_faults is not None:
+                await self.llm_faults.inject()
+            return await self.llm.generate(ctx, chunks)
 
         with STAGE_SECONDS.labels("llm").time():
             try:
-                result = await self.breaker.call(_call_llm)
+                result = await self.breaker.call(
+                    lambda: asyncio.wait_for(_call_llm(), self.s.llm_job_timeout_s))
             finally:
                 BREAKER_STATE.set(1 if self.breaker.is_open else 0)
 
@@ -95,12 +112,22 @@ class BriefProcessor:
     async def handle_dead(self, env: JobEnvelope, error: str) -> None:
         """Hết số lần thử: đánh dấu FAILED_TIMEOUT, ghi brief rule-based. Case + kết quả ML giữ nguyên (FR-07)."""
         p = GenerateBriefPayload.model_validate(env.payload)
+        if p.risk_level == RiskLevel.LOW:
+            await self._skip_low(p.case_id, env.job_id)
+            return
         status = BriefStatus.FAILED_TIMEOUT if ("timeout" in error.lower() or "circuitopen" in error.lower()) else BriefStatus.FAILED
         try:
             ctx = await self._load_context(p.case_id)
-            fb = rule_based_brief(ctx).model_dump()
         except Exception:
             fb = None
+        else:
+            if ctx['risk_level'] == RiskLevel.LOW:
+                await self._skip_low(p.case_id, env.job_id)
+                return
+            try:
+                fb = rule_based_brief(ctx).model_dump()
+            except Exception:
+                fb = None
         written = await self.db.wexec(
             """UPDATE case_briefs SET status=$2, brief=$3, citations=$4,
                  attempts=$5, last_error=$6, model_name=NULL, prompt_version=NULL,
@@ -111,6 +138,15 @@ class BriefProcessor:
             env.attempts, safe_last_error(error), env.job_id)
         if written == "UPDATE 1":
             BRIEFS.labels(status.value).inc()
+
+    async def _skip_low(self, case_id: int, generation_id: str) -> None:
+        written = await self.db.wexec(
+            """UPDATE case_briefs SET status=$3, attempts=0, last_error=NULL, updated_at=now()
+               WHERE case_id=$1 AND (generation_id=$2 OR generation_id IS NULL)
+                 AND status IN ('PENDING','RUNNING')""",
+            case_id, generation_id, BriefStatus.SKIPPED.value)
+        if written == "UPDATE 1":
+            BRIEFS.labels(BriefStatus.SKIPPED.value).inc()
 
     async def _set_status(self, case_id: int, status: BriefStatus, attempts: int,
                           generation_id: str) -> bool:

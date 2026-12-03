@@ -1,5 +1,6 @@
 from benchmarks.mock_llm import explanatory_selection
 import copy
+import hashlib
 import json
 import os
 import unittest
@@ -9,12 +10,57 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from llm_worker.api_client import APIClient, _http_error
+from llm_worker.analyst_insights import available_insights
+from llm_worker.grounded_selection import render_rationales, selection_schema
 from llm_worker.local_integration import OllamaClient, SemanticRetriever, project_evidence
 from llm_worker.llm_client import get_llm_client, StubLLMClient
 from llm_worker.rag import get_retriever, ApprovedPlaybookRetriever
 from llm_worker.grounding import check_grounding
 from llm_worker.processor import BriefProcessor
 from fraud_common.schemas import JobEnvelope
+
+
+def test_haiku_daily_mean_gap_keeps_two_focal_rules_and_precedes_supporting():
+    choices = selection_schema([
+        {'id': 'PB-09', 'selection_role': 'main_explanation'},
+        {'id': 'PB-10', 'selection_role': 'main_explanation'},
+        {'id': 'PB-15', 'selection_role': 'main_explanation'},
+        {'id': 'PB-07', 'selection_role': 'history_gap'},
+        {'id': 'PB-18', 'selection_role': 'supporting'},
+    ])['properties']['checklist_option']['enum']
+    assert 'PB-09|PB-15|PB-07' in choices
+    assert all(choice.endswith('|PB-07') and len(choice.split('|')) == 3 for choice in choices)
+
+
+def test_rendered_rationales_keep_scalar_values_in_supporting_facts():
+    evidence = {
+        'EV-AMOUNT': {'value': 0},
+        'EV-FEATURE-avg_amt_24h': {'value': 172.805},
+        'EV-FEATURE-trans_count_7d': {'value': 24},
+        'EV-FEATURE-std_amt_7d': {'value': 56.996825196036454},
+    }
+    rationales = render_rationales(evidence, ['PB-08', 'PB-16'])
+    assert 'below the average amount in the previous 24 hours' in rationales['PB-08']['text']
+    assert '172.805' not in rationales['PB-08']['text']
+    assert '56.996825196036454' not in rationales['PB-16']['text']
+    assert rationales['PB-16']['evidence_ids'] == ['EV-FEATURE-trans_count_7d', 'EV-FEATURE-std_amt_7d']
+    assert all(40 <= len(item['text'].split()) <= 75 for item in rationales.values())
+
+
+def test_activity_insight_requires_consistent_counts_and_preserves_missing_history():
+    evidence = {'EV-FEATURE-trans_count_7d': {'value': 24},
+                'EV-FEATURE-trans_count_1h': {'value': 3}}
+    assert available_insights(evidence) == {}
+    evidence['EV-FEATURE-txn_count_24h'] = {'value': 2}
+    assert available_insights(evidence) == {}
+    evidence['EV-FEATURE-txn_count_24h'] = {'value': 5}
+    insight = available_insights(evidence)['activity_concentration']
+    assert '3 of the 5 transactions' in insight.deduction
+    assert set(insight.evidence) == {'EV-FEATURE-trans_count_1h', 'EV-FEATURE-txn_count_24h'}
+    assert 'retries from separate purchases' in insight.next_check
+    evidence['EV-FEATURE-trans_count_1h'] = {'value': 0}
+    evidence['EV-FEATURE-txn_count_24h'] = {'value': 0}
+    assert 'activity_outside_daily_window' in available_insights(evidence)
 
 
 class APITests(unittest.IsolatedAsyncioTestCase):
@@ -85,6 +131,84 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('PRIVATE', result.brief.summary)
         self.assertNotIn('Checklist actions are team proposals', result.brief.summary)
         check_grounding(result.brief, self.chunks)
+
+    async def test_haiku_default_and_shared_transport(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            properties = requests[-1]['response_format']['json_schema']['schema']['properties']
+            selection = {'checklist_option': properties['checklist_option']['enum'][0]}
+            if 'insight_option' in properties:
+                selection['insight_option'] = 'none'
+            reply = self.reply()
+            reply['choices'][0]['message']['content'] = json.dumps(selection)
+            return httpx.Response(200, json=reply)
+
+        with patch.dict(os.environ, {'LLM_API_MODEL': 'claude-haiku-5-5', 'LLM_API_BRIEF_MODE': ''}):
+            chunks = await ApprovedPlaybookRetriever().retrieve_context(self.ctx)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as pool:
+                client = APIClient(http=pool)
+                self.assertEqual(client.brief_mode, 'grounded_selection')
+                for _ in range(2):
+                    result = await client.generate(self.ctx, chunks)
+                    self.assertFalse(pool.is_closed)
+                    self.assertEqual(result.brief.rationale_origin, 'renderer')
+                    digest = hashlib.sha256(requests[-1]['messages'][0]['content'].encode()).hexdigest()
+                    self.assertTrue(result.prompt_version.endswith(digest))
+            self.assertEqual(len(requests), 2)
+            with patch.dict(os.environ, {'LLM_API_BRIEF_MODE': 'explained'}):
+                self.assertEqual(APIClient().brief_mode, 'explained')
+
+    async def test_haiku_selects_an_evidence_backed_insight_in_the_checklist_request(self):
+        self.ctx['transaction']['amt'] = 155.02
+        self.ctx['features'].update(txn_count_24h=1, avg_amt_24h=170, trans_count_1h=0, trans_count_7d=24,
+                                    avg_amt_7d=58.017083333333325, max_amt_7d=175.43, amt_to_avg_7d_ratio=2.63)
+        self.ctx['explanations'].append({'feature': 'amt_to_avg_7d_ratio', 'value': 2.63, 'contribution': 0.3})
+        self.ctx['explanations'][0]['value'] = 155.02
+        requests = []
+        choice = 'weekly_amount_comparison'
+
+        def respond(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            schema = payload['response_format']['json_schema']['schema']
+            reply = self.reply()
+            reply['choices'][0]['message']['content'] = json.dumps({
+                'checklist_option': schema['properties']['checklist_option']['enum'][0],
+                'insight_option': choice,
+            })
+            return httpx.Response(200, json=reply)
+
+        with patch.dict(os.environ, {'LLM_API_MODEL': 'claude-haiku-5-5'}):
+            chunks = await ApprovedPlaybookRetriever().retrieve_context(self.ctx)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as pool:
+                client = APIClient(http=pool)
+                result = await client.generate(self.ctx, chunks)
+                self.assertEqual(len(requests), 1)
+                self.assertIn('insight_option', requests[0]['response_format']['json_schema']['schema']['required'])
+                prompt = json.loads(requests[0]['messages'][1]['content'])
+                self.assertEqual([item['id'] for item in prompt['insights']], [choice, 'shared_amount_signal'])
+                insight = result.brief.model_dump()['insight']
+                self.assertEqual(insight['id'], choice)
+                self.assertIn('about 2.67×', insight['deduction'])
+                self.assertIn('below the recorded 7-day maximum of 175.43', insight['deduction'])
+                self.assertIn('single transaction', insight['next_check'])
+                self.assertIn('EV-FEATURE-txn_count_24h', insight['evidence'])
+                self.assertIn('changes with the comparison window', insight['decision_relevance'])
+                self.assertIn('EV-FEATURE-avg_amt_24h', insight['evidence'])
+                choice = 'shared_amount_signal'
+                prioritized = (await client.generate(self.ctx, chunks)).brief.insights
+                self.assertEqual([insight.id for insight in prioritized], [choice, 'weekly_amount_comparison'])
+                self.assertEqual(set(prioritized[0].evidence), {'EV-FACTOR-0', 'EV-FACTOR-1'})
+                self.assertIn('one amount-related line of inquiry', prioritized[0].decision_relevance)
+                choice = 'none'
+                default = (await client.generate(self.ctx, chunks)).brief
+                self.assertIsNone(default.insight)
+                self.assertEqual(default.insights[0].id, 'weekly_amount_comparison')
+                choice = 'unoffered_comparison'
+                with self.assertRaisesRegex(ValueError, 'insight_option is outside the approved choices'):
+                    await client.generate(self.ctx, chunks)
 
     def test_online_defaults_require_only_key(self):
         with patch.dict(os.environ, {'LLM_API_KEY': 'SECRET-KEY'}, clear=True):

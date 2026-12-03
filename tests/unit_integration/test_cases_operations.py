@@ -41,7 +41,7 @@ from analyst_api.routes.cases import (
     regenerate_brief,
     resolve_case,
     set_case_outcome,
-    submit_brief_feedback,
+    save_brief_feedback,
 )
 from analyst_api.state import state
 from fraud_common.schemas import (
@@ -181,14 +181,13 @@ async def test_get_case_success_and_not_found():
             assert args == (100, "analyst_jane")
             assert "brief_feedback" in sql
             return {
-                "generation_id": "generation-100",
                 "case_id": 100, "txn_id": "txn_100", "status": "OPEN", "risk_level": "HIGH",
                 "assigned_to": "analyst_jane", "created_at": None, "updated_at": None,
                 "transaction": {"amt": 500}, "raw_model_score": 0.9, "calibrated_prob": 0.88,
                 "model_version": "v1", "threshold_config_version": 1, "features": {}, "explanations": [],
                 "brief_status": "READY", "brief": "Suspicious", "citations": [], "brief_attempts": 1,
-                "last_error": None, "feedback_helpful": False,
-                "feedback_issue_category": "UNCLEAR", "feedback_note": "Needs clarification",
+                "last_error": None, "brief_feedback_version": "generation-100",
+                "brief_feedback": {"useful": False, "note": "Needs clarification"},
             }
 
         db.rfetchrow_handler = case_row
@@ -200,8 +199,7 @@ async def test_get_case_success_and_not_found():
         assert case_res["case_id"] == 100
         assert case_res["txn_id"] == "txn_100"
         assert len(case_res["actions"]) == 1
-        assert case_res["feedback_helpful"] is False
-        assert case_res["feedback_issue_category"] == "UNCLEAR"
+        assert case_res["brief_feedback"] == {"useful": False, "note": "Needs clarification"}
 
         # 2. Case not found -> 404
         db.rfetchrow_handler = lambda sql, *args: None
@@ -214,50 +212,65 @@ async def test_get_case_success_and_not_found():
 
 
 @pytest.mark.asyncio
-async def test_submit_brief_feedback_saves_and_rejects_stale_generation():
+async def test_save_brief_feedback_saves_and_rejects_stale_version():
     db = MockCasesDb()
     conn = MockTxConn()
     db.tx_conn = conn
-    conn.fetchrow_handler = lambda sql, *args: {"status": "READY", "generation_id": "generation-1"}
+    conn.fetchval_handler = lambda sql, *args: "generation-1"
     prev_db = state.db
     state.db = db
     analyst = User(username="analyst_jane", role=Role.ANALYST)
+    request = make_dummy_request()
     try:
-        saved = await submit_brief_feedback(
+        saved = await save_brief_feedback(
             case_id=100,
             body=BriefFeedbackRequest(
-                generation_id="generation-1", helpful=False,
-                issue_category="MISSING_CONTEXT", note="Add transaction history",
+                brief_version="generation-1", useful=False, note="  Add transaction history  ",
             ),
+            request=request,
             user=analyst,
         )
-        assert saved == {"case_id": 100, "generation_id": "generation-1", "helpful": False}
-        assert conn.execute_calls[-1][1] == (
-            100, "generation-1", "analyst_jane", False, "MISSING_CONTEXT", "Add transaction history"
+        assert saved == {"useful": False, "note": "Add transaction history"}
+        feedback_insert = next(
+            args for sql, args in conn.execute_calls if "INSERT INTO brief_feedback" in sql
+        )
+        assert feedback_insert == (
+            100, "generation-1", "analyst_jane", False, "Add transaction history"
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await submit_brief_feedback(
+            await save_brief_feedback(
                 case_id=100,
-                body=BriefFeedbackRequest(generation_id="old-generation", helpful=True),
+                body=BriefFeedbackRequest(brief_version="old-generation", useful=True),
+                request=request,
                 user=analyst,
             )
         assert exc_info.value.status_code == 409
-        assert len(conn.execute_calls) == 1
+        assert sum("INSERT INTO brief_feedback" in sql for sql, _ in conn.execute_calls) == 1
     finally:
         state.db = prev_db
 
 
 @pytest.mark.asyncio
-async def test_brief_feedback_requires_category_for_negative_vote():
+async def test_brief_feedback_rejects_missing_case():
+    db = MockCasesDb()
+    conn = MockTxConn()
+    db.tx_conn = conn
+    conn.fetchval_handler = lambda sql, *args: None
+    prev_db = state.db
+    state.db = db
     analyst = User(username="analyst_jane", role=Role.ANALYST)
-    with pytest.raises(HTTPException) as exc_info:
-        await submit_brief_feedback(
-            case_id=100,
-            body=BriefFeedbackRequest(generation_id="generation-1", helpful=False),
-            user=analyst,
-        )
-    assert exc_info.value.status_code == 422
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await save_brief_feedback(
+                case_id=100,
+                body=BriefFeedbackRequest(brief_version="generation-1", useful=False),
+                request=make_dummy_request(),
+                user=analyst,
+            )
+        assert exc_info.value.status_code == 404
+    finally:
+        state.db = prev_db
 
 
 # ===========================================================================
@@ -480,6 +493,7 @@ async def test_regenerate_brief_endpoint():
 
     try:
         # 1. Rate limit exceeded -> 429
+        db.wfetchrow_handler = lambda sql, *args: {"txn_id": "txn_regen", "risk_level": "HIGH"}
         mock_redis.incr.return_value = 5  # count > 3
         with pytest.raises(HTTPException) as exc_info:
             await regenerate_brief(1, req, analyst)
@@ -493,7 +507,17 @@ async def test_regenerate_brief_endpoint():
             await regenerate_brief(999, req, analyst)
         assert exc_info.value.status_code == 404
 
-        # 3. Success -> enqueues brief & returns 202
+        # 3. LOW cases cannot use the manual endpoint to enqueue a brief.
+        mock_redis.incr.reset_mock()
+        db.wfetchrow_handler = lambda sql, *args: {"txn_id": "txn_low", "risk_level": "LOW"}
+        with patch("analyst_api.routes.cases.enqueue_brief", new_callable=AsyncMock) as enqueue:
+            with pytest.raises(HTTPException) as exc_info:
+                await regenerate_brief(2, req, analyst)
+            assert exc_info.value.status_code == 409
+            enqueue.assert_not_awaited()
+            mock_redis.incr.assert_not_awaited()
+
+        # 4. Success -> enqueues brief & returns 202
         db.wfetchrow_handler = lambda sql, *args: {"txn_id": "txn_regen", "risk_level": "HIGH"}
         dummy_envelope = JobEnvelope(job_type="generate_brief", job_id="job_brief_123", trace_id="trace_test_123", payload={})
 

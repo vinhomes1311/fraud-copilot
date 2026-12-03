@@ -26,11 +26,12 @@ from .metrics import INJECTED_FAULTS
 log = logging.getLogger(__name__)
 
 FAULT_KEY = "fault_injection:ml"
+LLM_FAULT_KEY = "fault_injection:llm"
 MAX_LATENCY_MS = 10_000.0
 
 
 class InjectedFault(RuntimeError):
-    """A deliberately injected ML service failure (not a real outage)."""
+    """A deliberately injected service failure (not a real outage)."""
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,59 @@ async def clear_config(redis) -> MLFaultConfig:
     return env_defaults()
 
 
+@dataclass(frozen=True)
+class LLMFaultConfig:
+    failure_rate: float = 0.0
+    latency_ms: float = 0.0
+    source: str = "env"
+
+    @property
+    def active(self) -> bool:
+        return self.failure_rate > 0 or self.latency_ms > 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "active": self.active}
+
+
+def llm_env_defaults() -> LLMFaultConfig:
+    s = get_settings()
+    if not s.fault_injection_enabled:
+        return LLMFaultConfig(source="disabled")
+    rate = s.llm_stub_fail_rate if s.llm_provider == "stub" else 0.0
+    return LLMFaultConfig(_clamp(rate, 0, 1))
+
+
+def parse_llm_config(stored: dict[str, str] | None) -> LLMFaultConfig:
+    if not get_settings().fault_injection_enabled:
+        return LLMFaultConfig(source="disabled")
+    if not isinstance(stored, dict) or not stored:
+        return llm_env_defaults()
+    return LLMFaultConfig(
+        failure_rate=_clamp(stored.get("failure_rate"), 0, 1),
+        latency_ms=_clamp(stored.get("latency_ms"), 0, MAX_LATENCY_MS),
+        source=stored.get("set_by") or "runtime",
+    )
+
+
+async def read_llm_config(redis) -> LLMFaultConfig:
+    return parse_llm_config(await redis.hgetall(LLM_FAULT_KEY))
+
+
+async def write_llm_config(redis, failure_rate: float, latency_ms: float,
+                           set_by: str) -> LLMFaultConfig:
+    await redis.hset(LLM_FAULT_KEY, mapping={
+        "failure_rate": str(_clamp(failure_rate, 0, 1)),
+        "latency_ms": str(_clamp(latency_ms, 0, MAX_LATENCY_MS)),
+        "set_by": set_by,
+    })
+    return await read_llm_config(redis)
+
+
+async def clear_llm_config(redis) -> LLMFaultConfig:
+    await redis.delete(LLM_FAULT_KEY)
+    return llm_env_defaults()
+
+
 class FaultProvider:
     """Cached view of the current fault configuration for one worker."""
 
@@ -122,4 +176,36 @@ class FaultProvider:
         if config.failure_rate > 0 and self.rng.random() < config.failure_rate:
             INJECTED_FAULTS.labels("failure").inc()
             raise InjectedFault(f"injected ML service failure (rate={config.failure_rate:g})")
+        return config
+
+
+class LLMFaultProvider:
+    """Cached runtime faults around LLM generation, regardless of provider."""
+
+    def __init__(self, redis, ttl_s: float | None = None,
+                 rng: random.Random | None = None) -> None:
+        self.redis = redis
+        self.ttl_s = get_settings().fault_cache_ttl_s if ttl_s is None else ttl_s
+        self.rng = rng or random.Random()
+        self._cached: LLMFaultConfig | None = None
+        self._expires = 0.0
+
+    async def get(self) -> LLMFaultConfig:
+        now = time.monotonic()
+        if self._cached is None or now >= self._expires:
+            try:
+                self._cached = await read_llm_config(self.redis)
+            except Exception:
+                self._cached = self._cached or llm_env_defaults()
+            self._expires = now + self.ttl_s
+        return self._cached
+
+    async def inject(self) -> LLMFaultConfig:
+        config = await self.get()
+        if config.latency_ms > 0:
+            INJECTED_FAULTS.labels("llm_latency").inc()
+            await asyncio.sleep(config.latency_ms / 1000)
+        if config.failure_rate > 0 and self.rng.random() < config.failure_rate:
+            INJECTED_FAULTS.labels("llm_failure").inc()
+            raise InjectedFault(f"injected LLM service failure (rate={config.failure_rate:g})")
         return config

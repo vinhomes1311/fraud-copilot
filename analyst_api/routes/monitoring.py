@@ -4,6 +4,9 @@ Live rows come from ``scoring_results`` (most recent first). Feature drift uses
 every scored row in the window; score drift and the review rate use only rows
 scored by the model version the baseline belongs to, since another version's
 scores are not comparable.
+
+``/monitoring/performance`` joins the same recent rows to delayed ground-truth
+labels (see fraud_common.performance) to report online recall and precision.
 """
 from __future__ import annotations
 
@@ -18,7 +21,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from fraud_common.config import get_settings
 from fraud_common.drift import evaluate_drift
-from fraud_common.metrics import DRIFT_ALERT, FEATURE_PSI, SCORE_PSI, UNSCORED_RATE
+from fraud_common.metrics import (
+    DRIFT_ALERT, FEATURE_PSI, LABEL_COVERAGE, LABELLED_FRAUDS, ONLINE_PRECISION, ONLINE_RECALL,
+    SCORE_PSI, UNSCORED_RATE,
+)
+from fraud_common.performance import evaluate_performance
 from fraud_common.schemas import Role, ScoringStatus
 
 from ..auth import User, require_roles
@@ -29,6 +36,7 @@ monitor_reader = require_roles(Role.ANALYST, Role.RISK_LEAD, Role.ADMIN)
 log = logging.getLogger(__name__)
 
 DEFAULT_WINDOW = 5000
+PERFORMANCE_WINDOW = 50000   # most recent labelled transactions; ~200 frauds at Sparkov's rate
 _baseline_cache: dict[str, Any] = {"key": None, "value": None}
 
 
@@ -132,10 +140,61 @@ async def get_drift(
         raise HTTPException(503, str(exc)) from exc
 
 
+async def labelled_rows(window: int) -> list[dict[str, Any]]:
+    """The most recently scored transactions whose label has arrived.
+
+    Labels arrive late and often oldest-first, so the newest scoring results
+    usually have none; judging only those would show nothing.
+    """
+    rows = await state.db.rfetch(
+        """SELECT s.status, s.risk_level, s.model_version, s.scored_at, g.is_fraud, g.observed_at
+           FROM ground_truth_labels g JOIN scoring_results s ON s.txn_id = g.txn_id
+           ORDER BY s.scored_at DESC LIMIT $1""", window)
+    return [dict(row) for row in rows]
+
+
+async def label_totals() -> tuple[int, int]:
+    """(scored transactions, of which labelled) over the whole table."""
+    row = await state.db.rfetchrow(
+        """SELECT count(*) AS scored, count(g.txn_id) AS labelled
+           FROM scoring_results s LEFT JOIN ground_truth_labels g ON g.txn_id = s.txn_id""")
+    return int(row["scored"] or 0), int(row["labelled"] or 0)
+
+
+def export_performance(report: dict[str, Any]) -> None:
+    routing, labels = report["routing"], report["labels"]
+    LABELLED_FRAUDS.set(routing["frauds"])
+    if labels["coverage"] is not None:
+        LABEL_COVERAGE.set(labels["coverage"])
+    if routing["recall"] is not None:
+        ONLINE_RECALL.set(routing["recall"])
+    if routing["precision"] is not None:
+        ONLINE_PRECISION.set(routing["precision"])
+
+
+async def compute_performance(window: int) -> dict[str, Any]:
+    rows = await labelled_rows(window)
+    scored, labelled = await label_totals()
+    report = evaluate_performance(rows, get_settings().online_recall_target,
+                                  pending=max(0, scored - labelled), labelled_total=labelled)
+    report["window"] = {"requested_rows": window}
+    export_performance(report)
+    return report
+
+
+@router.get("/performance")
+async def get_performance(
+    _: User = Depends(monitor_reader),
+    window: int = Query(PERFORMANCE_WINDOW, ge=100, le=200000),
+):
+    """Online Medium+High recall/precision on transactions whose label has arrived."""
+    return await compute_performance(window)
+
+
 async def drift_loop(stop: asyncio.Event, interval_s: float | None = None) -> None:
     """Refresh the Prometheus gauges so alerts fire without anyone opening the UI."""
     interval = interval_s or get_settings().drift_monitor_interval_s
-    last_status = None
+    last_status = last_performance = None
     while not stop.is_set():
         try:
             report = await compute_report(DEFAULT_WINDOW)
@@ -149,6 +208,13 @@ async def drift_loop(stop: asyncio.Event, interval_s: float | None = None) -> No
             pass
         except Exception:
             log.exception("drift_monitor_failed")
+        try:
+            performance = await compute_performance(PERFORMANCE_WINDOW)
+            if performance["status"] == "below_target" and last_performance != "below_target":
+                log.warning("online_recall_below_target", extra={"ctx": performance["routing"]})
+            last_performance = performance["status"]
+        except Exception:
+            log.exception("performance_monitor_failed")
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except asyncio.TimeoutError:

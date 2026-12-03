@@ -32,6 +32,8 @@ from .routes import admin, auth_routes, cases, demo, ingest, monitoring
 from .state import state
 from .auth import hash_password
 
+BRIEF_FEEDBACK_MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/006_brief_feedback.sql"
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -74,29 +76,18 @@ async def lifespan(app: FastAPI):
                ON CONFLICT (username) DO UPDATE SET email=EXCLUDED.email, email_verified=true""",
             username, f"{username}@demo.local", display_name, hash_password(password), role)
 
-    # Keep traceability and brief feedback schema compatible with existing databases.
+    # Keep traceability and delayed-label schema compatible with existing databases.
     for statement in (
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS data_version TEXT",
         "ALTER TABLE case_briefs ADD COLUMN IF NOT EXISTS playbook_version TEXT",
         "CREATE INDEX IF NOT EXISTS idx_scoring_scored_at ON scoring_results (scored_at DESC)",
-        """CREATE TABLE IF NOT EXISTS brief_feedback (
-             id BIGSERIAL PRIMARY KEY,
-             case_id BIGINT NOT NULL REFERENCES cases(case_id) ON DELETE CASCADE,
-             generation_id TEXT NOT NULL,
-             reviewer TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
-             helpful BOOLEAN NOT NULL,
-             issue_category TEXT CHECK (issue_category IN ('INACCURATE', 'MISSING_CONTEXT', 'UNCLEAR', 'OTHER')),
-             note TEXT CHECK (char_length(note) <= 500),
-             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-             updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-             UNIQUE (case_id, generation_id, reviewer),
-             CHECK (
-               (helpful AND issue_category IS NULL AND note IS NULL)
-               OR (NOT helpful AND issue_category IS NOT NULL)
-             )
-           )""",
+        # Delayed ground-truth labels; same as db/migrations/005.
+        """CREATE TABLE IF NOT EXISTS ground_truth_labels (
+             txn_id TEXT PRIMARY KEY, is_fraud BOOLEAN NOT NULL, label_source TEXT,
+             observed_at TIMESTAMPTZ NOT NULL DEFAULT now())""",
     ):
         await state.db.wexec(statement)
+    await state.db.wexec(BRIEF_FEEDBACK_MIGRATION.read_text(encoding="utf-8"))
 
     state.ml_queue = ReliableQueue(state.redis, QUEUE_ML_JOBS)
     state.llm_queue = ReliableQueue(state.redis, QUEUE_LLM_JOBS)
@@ -110,6 +101,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(state.llm_queue.gauge_loop(stop)),
         asyncio.create_task(demo.run_simulator(stop)),
         asyncio.create_task(monitoring.drift_loop(stop)),
+        asyncio.create_task(demo.warm_label_cache()),
+        asyncio.create_task(demo.ensure_demo_history()),
     ]
     try:
         yield
@@ -129,12 +122,6 @@ app.include_router(demo.router, prefix="/api/v1")
 app.include_router(monitoring.router, prefix="/api/v1")
 app.mount("/metrics", make_asgi_app())
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-
-
-@app.get("/static/dog-tracker.mp4", include_in_schema=False)
-async def dog_tracker_video():
-    video_path = Path(__file__).resolve().parent.parent / "static" / "media" / "dog-tracker.mp4"
-    return FileResponse(video_path, media_type="video/mp4", headers={"Cache-Control": "public, max-age=86400"})
 
 
 app.mount("/static", NoStoreStaticFiles(directory=STATIC_DIR), name="static")

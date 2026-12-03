@@ -19,7 +19,6 @@ import re
 import statistics
 import sys
 import time
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 from unittest.mock import patch
 
@@ -29,6 +28,9 @@ import llm_worker.api_client as api_module
 import llm_worker.local_integration as local_module
 from fraud_common.config import get_settings
 from llm_worker.grounding import check_grounding
+from llm_worker.grounded_selection import CONTRACT as GROUNDED_SELECTION_CONTRACT
+from llm_worker.grounded_selection import SYSTEM_PROMPT as GROUNDED_SELECTION_PROMPT
+from llm_worker.playbook import load_snapshot
 from llm_worker.rag import ApprovedPlaybookRetriever
 from benchmarks.mock_llm import explanatory_selection
 from llm_worker.prompts import BRIEF_CONTRACT_VERSION
@@ -153,8 +155,8 @@ class RequestPacer:
 
 
 class MeasuredOllama(Recorder, local_module.OllamaClient):
-    def __init__(self, model, cap):
-        super().__init__(max_tokens=cap)
+    def __init__(self, model, cap, *, playbook=None, http=None):
+        super().__init__(max_tokens=cap, playbook=playbook, http=http)
         self.model = model
 
     def model_name(self):
@@ -290,14 +292,14 @@ def summarize(rows, planned, elapsed, config):
                        for kind in sorted({r['error_kind'] for r in measured if r['error_kind']})}}
 
 
-async def run_benchmark(config, cases, factories, mode, retriever=None):
+async def run_benchmark(config, cases, factories, mode, retriever=None, *, playbook=None):
     config.validate(len(cases))
     # Freeze one context per case before either provider's timed attempts.
     # Only case evidence drives retrieval; reference labels never enter it.
     case_chunks = {}
     if config.scope == 'generation':
         retriever = None
-        shared_retriever = ApprovedPlaybookRetriever()
+        shared_retriever = ApprovedPlaybookRetriever(playbook)
         for case in cases:
             case_chunks[case['id']] = await retrieve_context(
                 shared_retriever, copy.deepcopy(case['context']), top_k=5)
@@ -349,12 +351,16 @@ async def run_benchmark(config, cases, factories, mode, retriever=None):
         prototype = factories[provider]()
         options = {'model': prototype.model_name(), 'completion_cap': config.completion_cap}
         if provider == 'api':
-            options.update(selection_contract=BRIEF_CONTRACT_VERSION,
+            grounded = prototype.brief_mode == 'grounded_selection'
+            prompt = GROUNDED_SELECTION_PROMPT if grounded else local_module.BRIEF_SYSTEM_PROMPT
+            options.update(selection_contract=GROUNDED_SELECTION_CONTRACT if grounded else BRIEF_CONTRACT_VERSION,
+                           system_prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
                            evidence_source='backend-all-evidence',
                            response_format=prototype.response_format,
                            token_parameter=prototype.token_parameter,
                            store_parameter=prototype.store_parameter,
                            reasoning_effort=prototype.reasoning_effort or 'provider_default',
+                           thinking=prototype.thinking or 'provider_default',
                            temperature='provider_default')
         else:
             options.update(selection_contract=BRIEF_CONTRACT_VERSION, evidence_source='backend-all-evidence',
@@ -406,13 +412,16 @@ def mock_response(request):
     payload = json.loads(request.content)
     if request.url.path.endswith('/api/embed'):
         return httpx.Response(200, json={'embeddings': [[1.0, float(i + 1)] for i in range(len(payload['input']))]})
-    evidence = json.loads(payload['messages'][1]['content'])['evidence']
-    ids = ['PB-03', 'PB-05'] if 'EV-HISTORY-GAP' in evidence else ['PB-01', 'PB-03']
-    playbook = json.loads(payload['messages'][1]['content'])['playbook']
-    available = [c['id'] for c in playbook]
-    mandatory = [c['id'] for c in playbook if c.get('selection_role') == 'mandatory_gap']
-    ids = mandatory or [i for i in ids if i in available] or available[:1]
-    content = json.dumps(explanatory_selection(ids))
+    context = json.loads(payload['messages'][1]['content'])
+    if 'facts' in context:
+        schema = payload['response_format']['json_schema']['schema']
+        content = json.dumps({key: schema['properties'][key]['enum'][0] for key in schema['required']})
+    else:
+        ids = ['PB-03', 'PB-05'] if 'EV-HISTORY-GAP' in context['evidence'] else ['PB-01', 'PB-03']
+        available = [c['id'] for c in context['playbook']]
+        mandatory = [c['id'] for c in context['playbook'] if c.get('selection_role') == 'mandatory_gap']
+        ids = mandatory or [i for i in ids if i in available] or available[:1]
+        content = json.dumps(explanatory_selection(ids))
     if request.url.path.endswith('/chat/completions'):
         return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': content}}],
             'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}})
@@ -421,7 +430,7 @@ def mock_response(request):
         'eval_duration': 2000000, 'prompt_eval_duration': 1000000, 'total_duration': 4000000})
 
 
-def factories_for(config, mode, ollama_model, api_model):
+def factories_for(config, mode, ollama_model, api_model, *, playbook=None, http=None):
     if ('ollama' in config.providers and not ollama_model.strip() or
             'api' in config.providers and not api_model.strip()):
         raise ValueError('Model names must not be empty')
@@ -437,10 +446,11 @@ def factories_for(config, mode, ollama_model, api_model):
         if mode == 'mock':
             overrides.update(LLM_API_BASE_URL='https://mock.example/v1', LLM_API_KEY='synthetic-benchmark-key')
         with patch.dict(os.environ, overrides):
-            client = MeasuredAPI()
+            client = MeasuredAPI(playbook=playbook, http=http)
         client.max_tokens = config.completion_cap
         return client
-    factories = {'ollama': lambda: MeasuredOllama(ollama_model, config.completion_cap), 'api': make_api}
+    factories = {'ollama': lambda: MeasuredOllama(ollama_model, config.completion_cap,
+                                                 playbook=playbook, http=http), 'api': make_api}
     # Check credentials/configuration before sending any real request to either provider.
     for provider in config.providers:
         factories[provider]()
@@ -533,22 +543,28 @@ def main(argv=None):
         if output.exists():
             raise ValueError('Output directory already exists; choose a new directory')
         mode_name = 'live' if args.live else 'mock'
-        factories = factories_for(config, mode_name, args.ollama_model, args.api_model)
+        playbook = load_snapshot(local_module.KB_PATH)
+        factories_for(config, mode_name, args.ollama_model, args.api_model, playbook=playbook)
         # Verify output access before a potentially billable request is sent.
         output.mkdir(parents=True, exist_ok=False)
         probe = output / '.write-check'
         probe.write_text('benchmark output check', encoding='utf-8')
         probe.unlink()
-        real_client = httpx.AsyncClient
-        def http_factory(**kwargs):
-            kwargs['timeout'] = config.timeout_s
-            if mode_name == 'mock':
-                kwargs['transport'] = httpx.MockTransport(mock_response)
-            return real_client(**kwargs)
-        wrapper = SimpleNamespace(AsyncClient=http_factory,
-            TimeoutException=httpx.TimeoutException, RequestError=httpx.RequestError)
-        with patch.object(api_module, 'httpx', wrapper), patch.object(local_module, 'httpx', wrapper):
-            report = asyncio.run(run_benchmark(config, cases, factories, mode_name))
+        async def collect():
+            mock_transport = httpx.MockTransport(mock_response) if mode_name == 'mock' else None
+            async with httpx.AsyncClient(timeout=config.timeout_s, follow_redirects=False,
+                                         transport=mock_transport) as http:
+                factories = factories_for(config, mode_name, args.ollama_model, args.api_model,
+                                          playbook=playbook, http=http)
+                retriever = None
+                if config.scope == 'rag-llm':
+                    retriever = (local_module.SemanticRetriever(playbook=playbook, http=http)
+                                 if config.retriever == 'ollama' else ApprovedPlaybookRetriever(playbook))
+                return await run_benchmark(config, cases, factories, mode_name,
+                                           retriever, playbook=playbook)
+
+        report = asyncio.run(collect())
+        report['http_connection_reuse'] = True
         write_report(report, output)
         print((output / 'summary.md').read_text(encoding='utf-8'))
         print('Report: ' + str(output.resolve()))

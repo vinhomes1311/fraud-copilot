@@ -4,21 +4,20 @@ import json
 import math
 import os
 import time
-from pathlib import Path
+from contextlib import nullcontext
+from functools import partial
 
 import httpx
-from copilot.service import validate_selection
-from copilot.v2.knowledge import load
 from copilot.v2.vectors import normalize
-from copilot.contracts import fields, number
+from copilot.contracts import fields, number, validate_selection
 from fraud_common.config import get_settings
 from .llm_client import LLMResult
 from .rag import Chunk
+from .analyst_insights import brief_insights
 from .brief_renderer import render_brief
 from .narrative import brief_schema, prompt_payload, validate_rationales
+from .playbook import KB_PATH, load_snapshot
 from .prompts import BRIEF_SYSTEM_PROMPT
-
-KB_PATH = Path(__file__).resolve().parents[1] / 'knowledge/common_playbook.json'
 
 # A bounded vocabulary from Sparkov's merchant categories. Unknown text stays
 # outside prompts, even when upstream labels its transaction payload "masked".
@@ -60,12 +59,13 @@ def canonical_features(raw):
     return features
 
 
-async def request(path, payload):
+async def request(path, payload, *, http=None):
     base = os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/')
     # Deployment-owned endpoint only. No endpoint can be supplied by a job.
     try:
-        async with httpx.AsyncClient(timeout=get_settings().llm_job_timeout_s,
-                                     follow_redirects=False) as client:
+        transport = nullcontext(http) if http is not None else httpx.AsyncClient(
+            timeout=get_settings().llm_job_timeout_s, follow_redirects=False)
+        async with transport as client:
             response = await client.post(base + path, json=payload)
             response.raise_for_status()
             return response.json()
@@ -74,8 +74,12 @@ async def request(path, payload):
 
 
 class SemanticRetriever:
-    def __init__(self):
-        self.kb = load(KB_PATH)
+    def __init__(self, *, playbook=None, http=None):
+        self.playbook = playbook if playbook is not None else load_snapshot(KB_PATH)
+        self._request = partial(request, http=http) if http is not None else None
+        self._document_texts = tuple(
+            'title: ' + chunk['rule_code'] + ' | text: ' + chunk['text']
+            for chunk in self.playbook.chunks)
         self.cache_ttl_s = float(os.getenv('OLLAMA_EMBED_CACHE_TTL_S', '300'))
         if not math.isfinite(self.cache_ttl_s) or self.cache_ttl_s < 0:
             raise ValueError('OLLAMA_EMBED_CACHE_TTL_S must be finite and non-negative')
@@ -90,38 +94,60 @@ class SemanticRetriever:
         names = {FEATURE_ALIASES.get(s, s) for s in signals}
         signals = [FEATURE_DESCRIPTIONS[s] for s in sorted(names) if s in FEATURE_DESCRIPTIONS]
         query = 'Review Kaggle Sparkov simulated transaction risk ' + str(risk_level) + '; signals: ' + ', '.join(signals)
+        evidence = None
         if context is not None:
             evidence = project_evidence(context)
             query += '; facts: ' + '; '.join(v['text'] for k, v in evidence.items() if k.startswith('EV-FEATURE') or k.endswith('-GAP'))
-        texts = ['title: ' + c['rule_code'] + ' | text: ' + c['text'] for c in self.kb['chunks']]
         model = os.getenv('OLLAMA_EMBED_MODEL', 'embeddinggemma:300m')
-        signature = (os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/'),
-                     model, tuple(texts))
-        # Cache only public playbook vectors, never case data or generated briefs.
-        # Serialize cache fill so concurrent jobs do not rebuild the same KB.
-        async with self._cache_lock:
-            cached = self._document_cache
-            hit = cached is not None and cached[0] == signature and time.monotonic() < cached[1]
-            inputs = ([] if hit else texts) + ['task: search result | query: ' + query]
-            result = await request('/api/embed', {
-                'model': model, 'input': inputs, 'truncate': False,
-                'keep_alive': os.getenv('OLLAMA_EMBED_KEEP_ALIVE', '0')})
-            vectors = [normalize(v) for v in result['embeddings']]
-            documents = cached[2] if hit else vectors[:-1]
-            if (len(vectors) != len(inputs) or not vectors or
-                    len({len(v) for v in documents + vectors}) != 1):
-                self._document_cache = None
-                raise ValueError('Invalid embedding dimensions/count')
-            if not hit:
-                self._document_cache = (signature, time.monotonic() + self.cache_ttl_s, documents)
-        ranked = sorted(zip(documents, self.kb['chunks']),
-                        key=lambda pair: (-sum(a*b for a,b in zip(pair[0], vectors[-1])), pair[1]['id']))
+        signature = (os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/'), model)
+        documents, query_vector = await self._vectors(signature, 'task: search result | query: ' + query)
+        ranked = sorted(zip(documents, self.playbook.chunks),
+                        key=lambda pair: (-sum(a*b for a,b in zip(pair[0], query_vector)), pair[1]['id']))
         candidates = [c for _, c in ranked]
         if context is not None:
             from .retrieval_policy import rank_applicable
-            candidates = rank_applicable(candidates, context)
+            candidates = rank_applicable(candidates, context, evidence=evidence)
         return [Chunk(section_id=c['section_id'], rule_code=c['rule_code'], text=c['text'])
                 for c in candidates[:top_k]]
+
+    def _cached_documents(self, signature):
+        cached = self._document_cache
+        if cached is not None and cached[0] == signature and time.monotonic() < cached[1]:
+            return cached
+        return None
+
+    async def _embed(self, model, inputs):
+        result = await (self._request or request)('/api/embed', {
+            'model': model, 'input': inputs, 'truncate': False,
+            'keep_alive': os.getenv('OLLAMA_EMBED_KEEP_ALIVE', '0')})
+        vectors = [normalize(vector) for vector in result['embeddings']]
+        if len(vectors) != len(inputs) or len({len(v) for v in vectors}) != 1:
+            raise ValueError('Invalid embedding dimensions/count')
+        return vectors
+
+    async def _vectors(self, signature, query):
+        model = signature[1]
+        cached = self._cached_documents(signature)
+        if cached is None:
+            # Fill public playbook vectors once. Cache hits run case queries
+            # outside the lock, and case vectors are never cached.
+            async with self._cache_lock:
+                cached = self._cached_documents(signature)
+                if cached is None:
+                    vectors = await self._embed(model, [*self._document_texts, query])
+                    documents = vectors[:-1]
+                    self._document_cache = (signature, time.monotonic() + self.cache_ttl_s, documents)
+                    return documents, vectors[-1]
+        documents = cached[2]
+        try:
+            vector, = await self._embed(model, [query])
+            if len(documents[0]) != len(vector):
+                raise ValueError('Invalid embedding dimensions/count')
+        except ValueError:
+            if self._document_cache is cached:
+                self._document_cache = None
+            raise
+        return documents, vector
 
 
 def project_evidence(ctx):
@@ -219,12 +245,14 @@ def project_evidence(ctx):
 
 
 class OllamaClient:
-    def __init__(self, *, max_tokens=None):
+    def __init__(self, *, max_tokens=None, playbook=None, http=None):
         if max_tokens is None:
             max_tokens = int(os.getenv('OLLAMA_MAX_COMPLETION_TOKENS', '1024'))
         if type(max_tokens) is not int or max_tokens <= 0:
             raise ValueError('Ollama max_tokens must be a positive integer')
         self.max_tokens = max_tokens
+        self.playbook = playbook
+        self._request = partial(request, http=http) if http is not None else None
 
     def model_name(self):
         model = os.environ.get('OLLAMA_MODEL')
@@ -244,32 +272,33 @@ class OllamaClient:
 
     def resolve_selection(self, content, schema, evidence, required):
         selection, raw = self.parse_selection(content, evidence)
-        return selection['checklist_ids'], raw
+        return selection['checklist_ids'], raw, None
 
     def format_rationales(self, raw, rules, evidence):
         return validate_rationales(raw, rules, evidence), 'llm'
 
     async def chat(self, model, schema, evidence, selected_chunks):
-        return await request('/api/chat', {'model':model,'stream':False,'format':schema,
+        return await (self._request or request)('/api/chat', {'model':model,'stream':False,'format':schema,
             'keep_alive': os.getenv('OLLAMA_KEEP_ALIVE', '10m'),
             'options':{'temperature':0,'num_predict':self.max_tokens}, 'messages':[
                 {'role':'system','content':BRIEF_SYSTEM_PROMPT},
                 {'role':'user','content':json.dumps(prompt_payload(evidence, selected_chunks),ensure_ascii=False)}]})
 
     async def generate(self, ctx, chunks):
-        kb = load(KB_PATH)
-        lookup = {c['rule_code']: c for c in kb['chunks']}
+        if self.playbook is None:
+            self.playbook = load_snapshot(KB_PATH)
         selected_chunks = []
         for chunk in chunks:
-            c = lookup.get(chunk.rule_code)
+            c = self.playbook.by_rule.get(chunk.rule_code)
             if c is None or c['section_id'] != chunk.section_id or c['text'] != chunk.text:
                 raise ValueError('Retrieved chunk does not match approved playbook')
             selected_chunks.append(c)
         if not selected_chunks:
             raise ValueError('No playbook context')
         from .retrieval_policy import applicability, required_review_rules
-        priorities = applicability(ctx)
-        required = required_review_rules(ctx)
+        evidence = project_evidence(ctx)
+        priorities = applicability(ctx, evidence=evidence)
+        required = required_review_rules(ctx, evidence=evidence)
         if not required <= {c['id'] for c in selected_chunks}:
             raise ValueError('Required data-gap review missing from retrieved playbook')
         # Retrieval may be context-free or supplied by another retriever. Keep
@@ -282,7 +311,6 @@ class OllamaClient:
             'main_explanation' if priorities.get(c['id']) == 4 else
             'history_gap' if priorities.get(c['id']) == 3 else 'supporting'))
             for c in selected_chunks]
-        evidence = project_evidence(ctx)
         schema = self.selection_schema(evidence, selected_chunks)
         model = self.model_name()
         result = await self.chat(model, schema, evidence, selected_chunks)
@@ -291,7 +319,7 @@ class OllamaClient:
         counts = [result.get('prompt_eval_count'), result.get('eval_count')]
         if any(type(n) is not int or n < 0 for n in counts):
             raise ValueError('Missing/invalid token usage')
-        rules, raw_rationales = self.resolve_selection(result['message']['content'], schema, evidence, required)
+        rules, raw_rationales, insight = self.resolve_selection(result['message']['content'], schema, evidence, required)
         selection = {'evidence_ids': list(evidence), 'checklist_ids': rules}
         validate_selection(selection, evidence, selected_chunks)
         if not set(selection['checklist_ids']) <= priorities.keys():
@@ -301,5 +329,10 @@ class OllamaClient:
         rationales, origin = self.format_rationales(raw_rationales, rules, evidence)
         chosen = {c['id']:c for c in selected_chunks}
         actions = [chosen[i] for i in selection['checklist_ids']]
-        brief = render_brief(evidence, actions, rationales=rationales, rationale_origin=origin)
-        return LLMResult(brief=brief,tokens_used=sum(counts),model_name=model)
+        brief = render_brief(evidence, actions, rationales=rationales, rationale_origin=origin,
+                             insight=insight, insights=brief_insights(evidence, insight))
+        return LLMResult(brief=brief,tokens_used=sum(counts),model_name=model,
+                         system_prompt=self.system_prompt())
+
+    def system_prompt(self):
+        return BRIEF_SYSTEM_PROMPT

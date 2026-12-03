@@ -25,9 +25,14 @@ window.RiskReview = (() => {
     ESCALATED: "Escalated", CLOSED: "Closed", CONFIRMED_FRAUD: "Confirmed fraud",
     CONFIRMED_SIMULATED: "Confirmed Simulated", DISMISSED: "Dismissed / safe", RETURNED: "Returned" };
 
-  function probability(value) {
+  function probabilityValue(value) {
     const prob = numeric(value);
-    if (prob === null || prob < 0 || prob > 1) return "Not available";
+    return prob !== null && prob >= 0 && prob <= 1 ? prob : null;
+  }
+
+  function probability(value) {
+    const prob = probabilityValue(value);
+    if (prob === null) return "Not available";
     if (prob > 0 && prob < 0.00005) return "<0.01%";
     if (prob < 1 && prob >= 0.99995) return ">99.99%";
     return `${number(prob * 100)}%`;
@@ -124,12 +129,12 @@ window.RiskReview = (() => {
       <div><dt>Model version</dt><dd>${escape(item.model_version || "No data")}</dd></div>
       <div><dt>Threshold config</dt><dd>${escape(item.threshold_config_version ?? "No data")}</dd></div>
       <div><dt>Input data version</dt><dd>${escape(item.data_version || "Not recorded")}</dd></div>
-      <div><dt>Brief status</dt><dd>${escape(({ PENDING: "Pending", RUNNING: "Running", READY: "Ready", FAILED: "Failed", FAILED_TIMEOUT: "Failed Timeout" })[item.brief_status] || item.brief_status || (item.risk_level === "LOW" ? "Not generated automatically" : "Not generated"))}</dd></div>
+      <div><dt>Brief status</dt><dd>${escape(({ PENDING: "Pending", RUNNING: "Running", READY: "Ready", FAILED: "Failed", FAILED_TIMEOUT: "Failed Timeout", SKIPPED: "Skipped" })[item.brief_status] || item.brief_status || (item.risk_level === "LOW" ? "Not eligible" : "Not generated"))}</dd></div>
       ${item.brief_status === "READY" ? `<div><dt>Brief model / prompt</dt><dd>${escape(item.brief_model || "No data")} · ${escape(item.prompt_version || "No data")}</dd></div>
       <div><dt>Playbook version</dt><dd>${escape(item.playbook_version || "Not recorded")}</dd></div>` : ""}
       <div><dt>Transaction ID</dt><dd>${escape(item.txn_id)}</dd></div>
       ${item.trace_id ? `<div><dt>Trace ID</dt><dd>${escape(item.trace_id)}</dd></div>` : ""}</dl></div></details>`;
   }
 
-  return Object.freeze({ probability, featureValue, renderOverview, renderSignals, renderTechnicalDetails });
+  return Object.freeze({ probability, probabilityValue, featureValue, renderOverview, renderSignals, renderTechnicalDetails });
 })();

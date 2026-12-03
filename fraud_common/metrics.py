@@ -17,5 +17,11 @@ FEATURE_PSI = Gauge("fraud_feature_psi", "PSI of a model feature vs the training
 SCORE_PSI = Gauge("fraud_score_psi", "PSI of the calibrated score vs the validation baseline")
 DRIFT_ALERT = Gauge("fraud_drift_alert", "1 if any monitored distribution has significant drift")
 UNSCORED_RATE = Gauge("fraud_unscored_rate", "Share of recent transactions that could not be scored")
+# Delayed ground-truth labels (simulated): online detection quality.
+LABELS_RECEIVED = Counter("fraud_labels_received_total", "Ground-truth labels received", ["label"])
+ONLINE_RECALL = Gauge("fraud_online_recall", "Medium+High recall on recently labelled transactions")
+ONLINE_PRECISION = Gauge("fraud_online_precision", "Medium+High precision on recently labelled transactions")
+LABEL_COVERAGE = Gauge("fraud_label_coverage", "Share of recent scoring results that already have a label")
+LABELLED_FRAUDS = Gauge("fraud_online_labelled_frauds", "Labelled frauds behind the online recall figure")
 # Service fault injection (simulator / admin); counts only injected, not real, failures.
-INJECTED_FAULTS = Counter("fraud_injected_faults_total", "Injected ML service faults", ["kind"])
+INJECTED_FAULTS = Counter("fraud_injected_faults_total", "Injected service faults", ["kind"])

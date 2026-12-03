@@ -99,11 +99,8 @@ batch có tính khoảng chờ đó. Vì vậy dùng p50/p95 để so độ tr�
 khi so thông lượng. Interval không đảm bảo tránh hết TPM/RPD/429; benchmark vẫn
 dừng provider khi gặp 429. Dữ liệu mặc định là case giả.
 
-Khi chạy ứng dụng bằng Docker, chọn một override: `docker-compose.ollama.yml`
-cho local hoặc `docker-compose.api.yml` cho Gemini. Override ép `LLM_PROVIDER`
-tương ứng, nên không ghép cả hai override cho cùng worker. Với API, đặt
-`LLM_RETRIEVER=playbook` nếu muốn chạy không cần embedding local. Khởi động lại
-worker sau khi đổi cấu hình.
+Cấu hình trong phần này dành cho lệnh benchmark trên host. Stack bàn giao dùng
+[cấu hình Haiku](../llm/localhost-haiku.md) trong `.env.example`.
 
 Với 5 case mặc định, 3 lần lặp và 1 warm-up/provider, kế hoạch gồm **32 request**:
 15 lần đo + 1 warm-up cho mỗi provider, trong đó 16 request API khi chạy live.
@@ -243,6 +240,50 @@ Tài liệu giao thức: [Ollama usage](https://docs.ollama.com/api/usage),
 
 ## Case mới cố định trước inference và kiểm tra vận hành
 
+### Holdout mở rộng gồm 300 ca
+
+Bộ `expanded-holdout-v2` giữ nguyên 240 ca của v1 và bổ sung 60 ca mới.
+Bộ này có 60 tình huống gốc, mỗi tình huống đi với 5 tín hiệu hoặc điều kiện
+đối chiếu khác nhau.
+
+| Nhóm | Số ca | Nội dung |
+|---|---:|---|
+| A | 40 | Số tiền bằng, dưới, trên mốc và số tiền bằng 0 |
+| B | 45 | Lịch sử thiếu, rỗng hoặc không đủ dữ liệu so sánh |
+| C | 40 | Trung bình, tổng, độ lệch chuẩn và giới hạn của tỷ lệ so với cực đại |
+| D | 35 | Tần suất trong 1 giờ, 24 giờ và 7 ngày |
+| E | 35 | Raw score, xác suất và dấu của đóng góp đặc trưng |
+| F | 35 | Giờ giao dịch, khoảng cách và tên cột thay thế |
+| G | 35 | Nhiều tín hiệu trọng tâm cùng xuất hiện |
+| H | 35 | Lọc trường ngoài phạm vi bằng chứng |
+
+```powershell
+# Tạo fixture và manifest một lần, sau đó kiểm tra pipeline offline.
+.\.venv\Scripts\python.exe -m benchmarks.build_expanded_holdout
+$cases = 'benchmark_results/fixtures/expanded-holdout-v2/cases.json'
+.\.venv\Scripts\python.exe -m benchmarks.compare_llm --mock --cases $cases --repeats 1 --warmup 0 --concurrency 1 --max-requests 600 --output-dir benchmark_results/expanded-holdout-v2-mock
+.\.venv\Scripts\python.exe -m benchmarks.playbook_eval benchmark_results/expanded-holdout-v2-mock/results.json --cases $cases
+```
+
+Để xem kế hoạch live, bỏ `--mock` và dùng một thư mục kết quả mới. Giữ
+`--concurrency 1`, cùng fixture và cùng chế độ retrieval cho cả hai provider.
+Nếu đo Haiku v29, đặt `LLM_API_BRIEF_MODE=grounded_selection` và ghi lại
+completion cap. Khi có một warm-up mỗi provider, đặt `--warmup 1 --max-requests 602`
+cho hai provider, hoặc `--providers api --warmup 1 --max-requests 301` cho một model API.
+Chỉ thêm `--live` khi muốn gửi request thật. Mỗi đợt chỉ cấu hình một model API.
+`quality.json` và `quality.md` báo số đạt trên số đã lên kế hoạch theo
+provider và nhóm. Đọc p50/p95 trong `summary.md` của cùng đợt.
+
+Fixture và báo cáo được tạo trong `benchmark_results/`, đã Git ignore. Manifest
+lưu hash của fixture, playbook và retrieval policy trước khi gọi model. Giữ
+nguyên các bộ trước để đối chiếu lịch sử. Nhãn checklist là đề xuất từ playbook
+và cần analyst duyệt trước nghiệm thu. Báo tỷ lệ cho cả 300 ca và theo từng nhóm.
+Các ca trong cùng một tình huống gốc có liên hệ, nên số lượng ca không tự
+chứng minh độ tin cậy trên dữ liệu thật. Mốc ≥90% nhận định có căn cứ cần chấm
+từng nhận định của brief theo rubric, riêng với tỷ lệ checklist.
+
+### Holdout lịch sử gồm 36 ca
+
 `fixtures/playbook_holdout_20261118.json` gồm 36 context tổng hợp mới, tách khỏi
 v2 và các case boundary đã dùng để chỉnh code. Các nhóm rule/forbidden/rationale
 được viết từ playbook trước khi gọi model; file manifest cố định SHA-256 của
@@ -268,13 +309,13 @@ Benchmark không retry: lỗi HTTP thực tế vẫn tính vào denominator và 
 Worker dùng retry/circuit breaker/fallback nên phải kiểm tra luồng riêng:
 
 ```powershell
-docker compose -f docker-compose.validation.yml up -d --wait
+docker compose -f benchmarks/compose.validation.yml up -d --wait
 $env:FRAUD_TEST_DB_URL = 'postgresql://validation:validation-local-only@127.0.0.1:15432/validation'
 $env:FRAUD_TEST_REDIS_URL = 'redis://127.0.0.1:16379/0'
 # Mặc định chỉ in kế hoạch. --live mới gọi model và tạo schema/queue tạm.
 .\.venv\Scripts\python.exe -m benchmarks.operational_validation
 .\.venv\Scripts\python.exe -m benchmarks.operational_validation --live --api-min-interval 15
-docker compose -f docker-compose.validation.yml down
+docker compose -f benchmarks/compose.validation.yml down
 ```
 
 Hai service validation là instance riêng, dùng tmpfs cho PostgreSQL và Redis

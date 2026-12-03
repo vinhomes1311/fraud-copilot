@@ -30,6 +30,22 @@ test('missing or invalid probability is not presented as zero; rounding stays ex
   assert.equal(view.probability(0.000001), '<0.01%');
 });
 
+test('dashboard probability display escapes bounds and omits the bar for missing values', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const formatterCode = app.slice(app.indexOf('const formatProbability'), app.indexOf('const statusLabel'));
+  const escapeHtml = (value) => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const { label, bar } = vm.runInNewContext(
+    `${formatterCode}; ({label: formatProbability, bar: renderProbabilityBar})`,
+    { window: { RiskReview: view }, escapeHtml },
+  );
+  assert.equal(label(null), 'Not available');
+  assert.equal(bar('confidence-bar', null), '');
+  assert.equal(bar('confidence-bar', 2), '');
+  assert.equal(label(0), '0%');
+  assert.match(bar('confidence-bar', 0), /width:0%/);
+  assert.equal(label(0.000001), '&lt;0.01%');
+});
+
 test('overview uses dashboard number formatting, retains copy target and invents no currency', () => {
   const html = view.renderOverview(example);
   assert.match(html, /780.52/);
@@ -128,7 +144,7 @@ test('checklist retains rule codes without repeating references or the original 
   assert.match(html, /Review evidence/);
   assert.match(html, /PB-01/);
   assert.doesNotMatch(html, /References|Approved reference/);
-  assert.match(render(null, 'LOW'), /Low-risk cases do not generate briefs automatically/);
+  assert.match(render(null, 'LOW'), /Briefs are available for medium- and high-risk cases/);
 });
 
 test('brief shows generated explanations with supporting facts and escapes generated text', () => {
@@ -137,17 +153,92 @@ test('brief shows generated explanations with supporting facts and escapes gener
   const escapeHtml = (value) => String(value ?? '').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const render = vm.runInNewContext(`${functionText}; renderBrief`, { escapeHtml });
   const html = render({
-    key_signals: ['Transaction amount: 1500.'],
-    checklist: [{action: 'Average transaction amount: 100.', rule_code: 'PB-08',
+    key_signals: ['Transaction amount: 1500.', 'Comparison adjustment: -1.005.'],
+    insight: { title: 'Amount comparison', deduction: 'The amount exceeds the average of 58.0170833.',
+      next_check: 'Compare the merchant and timestamp. <img src=x>',
+      evidence: { 'EV-AMOUNT': 'Transaction amount: 155.02.' } },
+    checklist: [{action: 'Transaction count in the previous 7 days: 24. Transaction amount standard deviation in the previous 7 days: 56.996825196036454.', rule_code: 'PB-16',
       rationale: 'The current amount exceeds the recent average. <img src=x onerror=alert()>',
       evidence_ids: ['EV-AMOUNT']}],
     citations: [{quote: 'Internal playbook instructions'}],
   }, 'HIGH');
   assert.match(html, /The current amount exceeds the recent average/);
   assert.match(html, /Supporting case facts/);
+  assert.match(html, /Analyst insight.*Amount comparison.*58\.02/s);
+  assert.match(html, /What to verify.*Compare the merchant and timestamp\. &lt;img/s);
+  assert.match(html, /Insight evidence.*Transaction amount: 155\.02/s);
+  assert.doesNotMatch(render({ checklist: [] }, 'HIGH'), /Analyst insight/);
   assert.match(html, /Transaction amount: 1500/);
+  assert.match(html, /Comparison adjustment: -1\.01\./);
+  assert.match(html, /previous 7 days: 24\.<br>Transaction amount standard deviation in the previous 7 days: 57\.00\. <small>\(PB-16\)<\/small>/);
+  assert.doesNotMatch(html, /56\.996825196036454/);
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /<img|EV-AMOUNT|Internal playbook instructions/);
+  const multi = render({
+    insight: { title: 'Legacy field' },
+    insights: [
+      { title: 'Amount comparison', deduction: 'Above the weekly mean.',
+        decision_relevance: 'A similar purchase weakens the concern. <img src=x>',
+        next_check: 'Check the largest prior purchase.', evidence: { amount: 'Transaction amount: 155.02.' } },
+      { title: 'Activity concentration', deduction: 'Three of five transactions occurred in one hour.',
+        next_check: 'Check for retries.', evidence: { count: 'Transaction count: 3.' } },
+    ],
+  }, 'HIGH');
+  assert.match(multi, /Analyst insights.*Amount comparison.*Why it matters.*weakens the concern\. &lt;img.*Activity concentration.*Check for retries/s);
+  assert.doesNotMatch(multi, /Legacy field|<img/);
+});
+
+test('brief feedback shows the saved rating and safely renders its note', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const code = app.slice(app.indexOf('function briefFeedbackStatus('), app.indexOf('function renderDecisionBreakdown('));
+  const escapeHtml = (value) => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const render = vm.runInNewContext(`${code}; renderBriefFeedback`, { escapeHtml });
+  assert.equal(render({ brief_feedback_version: null }), '');
+  const item = { brief_feedback_version: 'gen1', brief_feedback: { useful: false, note: '<b>Too vague</b>' } };
+  const saved = render(item);
+  assert.match(saved, /Saved as Not useful\./);
+  assert.match(saved, /&lt;b&gt;Too vague&lt;\/b&gt;/);
+  assert.match(saved, /Edit feedback/);
+  assert.doesNotMatch(saved, /textarea|Save feedback/);
+  const form = render(item, true);
+  assert.match(form, /value="false" checked/);
+  assert.match(form, /&lt;b&gt;Too vague&lt;\/b&gt;/);
+  assert.match(form, /Cancel/);
+});
+
+test('feedback replaces the editor only after the API saves it', async () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const code = app.slice(app.indexOf('function briefFeedbackStatus('), app.indexOf('function renderDecisionBreakdown('));
+  const item = { case_id: 12, brief_feedback_version: 'gen1' };
+  const fields = {};
+  const button = {};
+  const status = {};
+  const form = { querySelector: (selector) => ({
+    fieldset: fields, 'button[type=submit]': button, '[role="status"]': status,
+  }[selector] || null) };
+  const container = { innerHTML: 'editing', querySelector: () => null };
+  const event = { preventDefault() {}, currentTarget: form };
+  let reject = true;
+  const save = vm.runInNewContext(code + '; saveBriefFeedback', {
+    state: { selected: item },
+    escapeHtml: String,
+    FormData: class { get(name) { return { useful: 'true', note: ' A useful check. ' }[name]; } },
+    api: async (path, request) => {
+      assert.equal(path, '/cases/12/brief/feedback');
+      assert.equal(request.method, 'PUT');
+      assert.deepEqual(JSON.parse(request.body), { brief_version: 'gen1', useful: true, note: ' A useful check. ' });
+      if (reject) throw new Error('Try again.');
+      return { useful: true, note: 'A useful check.' };
+    },
+  });
+  await save(event, item, container);
+  assert.equal(status.textContent, 'Try again.');
+  assert.equal(container.innerHTML, 'editing');
+  assert.equal(button.disabled, false);
+  reject = false;
+  await save(event, item, container);
+  assert.match(container.innerHTML, /Saved as Useful.*A useful check.*Edit feedback/s);
+  assert.doesNotMatch(container.innerHTML, /<form/);
 });
 
 test('demo reset asks for confirmation and restarts replay through the reset endpoint', async () => {
@@ -250,7 +341,7 @@ test('model details show input data, prompt and playbook versions for traceabili
 
 test('drift panel ranks features, shows status and escapes server text', () => {
   const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
-  const functionText = app.slice(app.indexOf('const DRIFT_REFRESH_MS'), app.indexOf('async function loadDrift('));
+  const functionText = app.slice(app.indexOf('const MONITORING_REFRESH_MS'), app.indexOf('async function loadMonitoringPanel('));
   const elements = {};
   const $ = (selector) => (elements[selector] ||= { innerHTML: '', textContent: '', className: '' });
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
@@ -280,4 +371,32 @@ test('drift panel ranks features, shows status and escapes server text', () => {
   render({ overall_status: 'insufficient_data', window: { scored_rows: 0 }, thresholds: { min_rows: 200 } });
   assert.match(elements['#dashboard-drift'].innerHTML, /No scored transactions yet/);
   assert.equal(elements['#dashboard-drift-status'].textContent, 'Not enough data');
+});
+
+test('online detection panel shows delayed-label recall and pending labels', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const functionText = app.slice(app.indexOf('const MONITORING_REFRESH_MS'), app.indexOf('function loadPerformance('));
+  const elements = {};
+  const $ = (selector) => (elements[selector] ||= { innerHTML: '', textContent: '', className: '' });
+  const escapeHtml = (value) => String(value ?? '');
+  const render = vm.runInNewContext(`${functionText}; renderPerformance`, { $, escapeHtml, Intl, Number, Math });
+  render({
+    status: 'below_target', target_recall: 0.9, min_labelled_frauds: 20,
+    labels: { evaluated: 4200, labelled: 4200, pending: 800, coverage: 0.84, lag_seconds: { p50: 31, p95: 5400 } },
+    routing: { frauds: 40, true_positives: 34, false_negatives: 6, false_positives: 12, recall: 0.85,
+      precision: 0.739, high_recall: 0.7, review_rate: 0.011 },
+    unscored: { labelled: 3, frauds: 2 },
+  });
+  const html = elements['#dashboard-performance'].innerHTML;
+  assert.equal(elements['#dashboard-performance-status'].textContent, 'Recall below target');
+  assert.match(elements['#dashboard-performance-status'].className, /drift-significant/);
+  assert.match(html, /85%/);
+  assert.match(html, /34 of 40 labelled frauds/);
+  assert.match(html, /target 90%/);
+  assert.match(html, /2 unscored frauds sent to manual review/);
+  assert.match(html, /800 pending · lag p50 31 s, p95 90 min/);
+
+  render({ status: 'insufficient_labels', labels: { evaluated: 0, labelled: 0, pending: 300 }, routing: {} });
+  assert.match(elements['#dashboard-performance'].innerHTML, /No ground-truth labels yet · 300 scored transactions are waiting/);
+  assert.equal(elements['#dashboard-performance-status'].textContent, 'Not enough labels');
 });

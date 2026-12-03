@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from fraud_common.config import get_settings
 from fraud_common.queues import QUEUE_CASE_EVENTS, QUEUE_LLM_JOBS, QUEUE_ML_JOBS
@@ -92,6 +92,27 @@ async def _decision_summary() -> dict:
     return dict(row)
 
 
+async def _decision_breakdown() -> list[dict]:
+    rows = await state.db.rfetch(
+        """SELECT c.risk_level, latest.action, count(*) AS decision_count
+           FROM cases c
+           JOIN LATERAL (
+               SELECT ca.action
+               FROM case_actions ca
+               WHERE ca.case_id = c.case_id
+                 AND ca.action IN (
+                     'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
+                     'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE', 'NEEDS_MORE_INFO'
+                 )
+               ORDER BY ca.created_at DESC, ca.id DESC
+               LIMIT 1
+           ) latest ON true
+           WHERE c.risk_level IN ('HIGH', 'MEDIUM', 'LOW')
+           GROUP BY c.risk_level, latest.action"""
+    )
+    return [dict(row) for row in rows]
+
+
 def can_update_outcome(status: CaseStatus | str, has_previous_outcome: bool) -> bool:
     status_value = status.value if isinstance(status, CaseStatus) else status
     if status_value in {CaseStatus.CLOSED.value, CaseStatus.CONFIRMED_SIMULATED.value}:
@@ -111,13 +132,6 @@ class ResolveRequest(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-class BriefFeedbackRequest(BaseModel):
-    generation_id: str = Field(min_length=1, max_length=128)
-    helpful: bool
-    issue_category: Literal["INACCURATE", "MISSING_CONTEXT", "UNCLEAR", "OTHER"] | None = None
-    note: str | None = Field(default=None, max_length=500)
-
-
 class ManualCaseRequest(BaseModel):
     txn_id: str = Field(min_length=1)
     risk_level: RiskLevel = RiskLevel.MEDIUM
@@ -131,6 +145,93 @@ class AssignmentRequest(BaseModel):
 class OutcomeRequest(BaseModel):
     outcome: CaseOutcome
     note: str | None = Field(default=None, max_length=2000)
+
+
+class BriefFeedbackRequest(BaseModel):
+    brief_version: str = Field(min_length=1, max_length=128)
+    useful: StrictBool
+    note: str | None = Field(default=None, max_length=1000)
+
+
+_RATEABLE_BRIEF_VERSION = """
+    CASE WHEN b.status = 'READY' AND jsonb_typeof(b.brief) = 'object'
+         THEN COALESCE(b.generation_id, 'legacy:' || b.case_id::text)
+    END
+"""
+
+
+_CASE_PAGE_JOINS = """
+    JOIN scoring_results s ON s.txn_id = c.txn_id
+    JOIN transactions t ON t.txn_id = c.txn_id
+    LEFT JOIN case_briefs b ON b.case_id = c.case_id
+"""
+
+_CASE_PAGE_FILTERS = """
+    AND ($2::text IS NULL OR c.status = $2)
+    AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
+         OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
+    AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
+    AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
+    AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
+    AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
+    AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
+    AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
+"""
+
+_UNREVIEWED_CASES_ONLY = """
+    AND NOT EXISTS (
+        SELECT 1
+        FROM case_actions ca
+        WHERE ca.case_id = c.case_id
+          AND ca.action IN (
+              'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
+              'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE',
+              'NEEDS_MORE_INFO', 'CONFIRM_SIMULATED'
+          )
+    )
+"""
+
+
+async def _read_case_page(
+    risk_level, status, stream, merchant_type, score_band,
+    received_from, received_before, evidence_status, sort, limit, offset, *,
+    unreviewed_only: bool = False,
+):
+    # These SQL fragments are fixed here. Request values remain bound parameters.
+    if unreviewed_only:
+        columns = "c.created_at, s.calibrated_prob, s.model_version"
+        risk_filter = """(($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
+                        OR ($1::text IS NOT NULL AND c.risk_level = $1))"""
+        decision_filter = _UNREVIEWED_CASES_ONLY
+    else:
+        columns = "c.assigned_to, c.created_at, s.calibrated_prob"
+        risk_filter = "($1::text IS NULL OR c.risk_level = $1)"
+        decision_filter = ""
+
+    score_min, score_max = SCORE_BAND_BOUNDS[score_band] if score_band else (None, None)
+    args = (risk_level, status, stream, merchant_type, score_min, score_max,
+            received_from, received_before, evidence_status)
+    criteria = f"{_CASE_PAGE_JOINS} WHERE {risk_filter} {_CASE_PAGE_FILTERS} {decision_filter}"
+    rows = await state.db.rfetch(
+        f"""WITH numbered_cases AS (
+               SELECT c.*,
+                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
+               FROM cases c
+           )
+           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status,
+                  {columns}, b.status AS brief_status
+           FROM numbered_cases c
+           {criteria}
+           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
+                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
+                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
+                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
+                    c.created_at DESC, c.case_id DESC
+           LIMIT $11 OFFSET $12""",
+        *args, sort, limit, offset,
+    )
+    total = await state.db.rfetchval(f"SELECT count(*) FROM cases c {criteria}", *args)
+    return rows, total
 
 
 @router.get("")
@@ -149,55 +250,10 @@ async def list_cases(
     offset: int = Query(0, ge=0),
 ):
     """List review cases with server-side filters and selectable ordering."""
-    score_min, score_max = SCORE_BAND_BOUNDS[score_band] if score_band else (None, None)
-    rows = await state.db.rfetch(
-        """WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           )
-           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status, c.assigned_to, c.created_at,
-                  s.calibrated_prob, b.status AS brief_status
-           FROM numbered_cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE ($1::text IS NULL OR c.risk_level = $1)
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
-           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
-                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
-                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
-                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
-                    c.created_at DESC, c.case_id DESC
-           LIMIT $11 OFFSET $12""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status, sort, limit, offset)
-    total = await state.db.rfetchval(
-        """SELECT count(*)
-           FROM cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE ($1::text IS NULL OR c.risk_level = $1)
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status)
+    rows, total = await _read_case_page(
+        risk_level, status, stream, merchant_type, score_band,
+        received_from, received_before, evidence_status, sort, limit, offset,
+    )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
     return {
@@ -225,103 +281,21 @@ async def list_analytics_transactions(
     limit: int = Query(50, ge=1, le=50),
     offset: int = Query(0, ge=0),
 ):
-    score_min, score_max = SCORE_BAND_BOUNDS[score_band] if score_band else (None, None)
-    rows = await state.db.rfetch(
-        """WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           )
-           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status, c.created_at,
-                  s.calibrated_prob, s.model_version, b.status AS brief_status
-           FROM numbered_cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE (($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
-                  OR ($1::text IS NOT NULL AND c.risk_level = $1))
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
-             AND NOT EXISTS (
-              SELECT 1
-              FROM case_actions ca
-              WHERE ca.case_id = c.case_id
-                AND ca.action IN (
-                    'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                    'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE',
-                    'NEEDS_MORE_INFO', 'CONFIRM_SIMULATED'
-                )
-          )
-           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
-                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
-                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
-                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
-                    c.created_at DESC, c.case_id DESC
-           LIMIT $11 OFFSET $12""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status, sort, limit, offset)
-    total = await state.db.rfetchval(
-        """SELECT count(*)
-           FROM cases c
-           JOIN scoring_results s ON s.txn_id = c.txn_id
-           JOIN transactions t ON t.txn_id = c.txn_id
-           LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           WHERE (($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
-                  OR ($1::text IS NOT NULL AND c.risk_level = $1))
-             AND ($2::text IS NULL OR c.status = $2)
-             AND ($3::text IS NULL OR ($3 = 'SCORED' AND s.status = 'SCORED')
-                  OR ($3 = 'UNSCORED' AND s.status <> 'SCORED'))
-             AND ($4::text IS NULL OR t.payload_masked->>'category' = $4)
-             AND ($5::double precision IS NULL OR s.calibrated_prob >= $5)
-             AND ($6::double precision IS NULL OR s.calibrated_prob < $6)
-             AND ($7::timestamptz IS NULL OR c.created_at >= $7::timestamptz)
-             AND ($8::timestamptz IS NULL OR c.created_at < $8::timestamptz)
-             AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
-             AND NOT EXISTS (
-                 SELECT 1
-                 FROM case_actions ca
-                 WHERE ca.case_id = c.case_id
-                   AND ca.action IN (
-                       'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                       'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE',
-                       'NEEDS_MORE_INFO', 'CONFIRM_SIMULATED'
-                   )
-             )""",
-        risk_level, status, stream, merchant_type, score_min, score_max,
-        received_from, received_before, evidence_status)
+    rows, total = await _read_case_page(
+        risk_level, status, stream, merchant_type, score_band,
+        received_from, received_before, evidence_status, sort, limit, offset,
+        unreviewed_only=True,
+    )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
-    decision_breakdown = await state.db.rfetch(
-        """SELECT c.risk_level, latest.action, count(*) AS decision_count
-           FROM cases c
-           JOIN LATERAL (
-               SELECT ca.action
-               FROM case_actions ca
-               WHERE ca.case_id = c.case_id
-                 AND ca.action IN (
-                     'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                     'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE', 'NEEDS_MORE_INFO'
-                 )
-               ORDER BY ca.created_at DESC, ca.id DESC
-               LIMIT 1
-           ) latest ON true
-           WHERE c.risk_level IN ('HIGH', 'MEDIUM', 'LOW')
-           GROUP BY c.risk_level, latest.action"""
-    )
+    decision_breakdown = await _decision_breakdown()
     return {
         "items": [dict(r) for r in rows],
         "limit": limit,
         "offset": offset,
         "total": total,
         "decision_summary": dict(decision_summary),
-        "decision_breakdown": [dict(r) for r in decision_breakdown],
+        "decision_breakdown": decision_breakdown,
         **summary,
     }
 
@@ -365,23 +339,7 @@ async def get_dashboard_analytics(
            FROM scoring_results s
            LEFT JOIN cases c ON c.txn_id = s.txn_id"""
     )
-    decision_breakdown = await state.db.rfetch(
-        """SELECT c.risk_level, latest.action, count(*) AS decision_count
-           FROM cases c
-           JOIN LATERAL (
-               SELECT ca.action
-               FROM case_actions ca
-               WHERE ca.case_id = c.case_id
-                 AND ca.action IN (
-                     'OUTCOME_CONFIRMED_FRAUD', 'OUTCOME_DISMISSED',
-                     'OUTCOME_INSUFFICIENT_EVIDENCE', 'ESCALATE', 'NEEDS_MORE_INFO'
-                 )
-               ORDER BY ca.created_at DESC, ca.id DESC
-               LIMIT 1
-           ) latest ON true
-           WHERE c.risk_level IN ('HIGH', 'MEDIUM', 'LOW')
-           GROUP BY c.risk_level, latest.action"""
-    )
+    decision_breakdown = await _decision_breakdown()
     recent_cases = await state.db.rfetch(
         """SELECT c.case_id, c.txn_id, c.risk_level, c.status, c.created_at,
                   s.calibrated_prob,
@@ -436,7 +394,7 @@ async def get_dashboard_analytics(
     )
     return {
         "summary": dict(summary),
-        "decision_breakdown": [dict(row) for row in decision_breakdown],
+        "decision_breakdown": decision_breakdown,
         "recent_cases": [dict(row) for row in recent_cases],
         "signal_health": {
             "window_hours": 24,
@@ -668,7 +626,7 @@ async def list_manual_review_queue(
 @router.get("/{case_id}")
 async def get_case(case_id: int, user: User = Depends(any_reviewer)):
     row = await state.db.rfetchrow(
-        """WITH numbered_cases AS (
+        f"""WITH numbered_cases AS (
                SELECT c.*,
                       row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
                FROM cases c
@@ -679,17 +637,18 @@ async def get_case(case_id: int, user: User = Depends(any_reviewer)):
                   s.status AS scoring_status, s.validation_errors,
                   s.raw_model_score, s.calibrated_prob, s.model_version, s.threshold_config_version,
                   s.features, s.explanations,
-                  b.status AS brief_status, b.generation_id, b.brief, b.citations,
-                  b.attempts AS brief_attempts, b.last_error,
+                  b.status AS brief_status, b.brief, b.citations, b.attempts AS brief_attempts, b.last_error,
                   b.model_name AS brief_model, b.prompt_version, b.playbook_version,
-                  bf.helpful AS feedback_helpful, bf.issue_category AS feedback_issue_category,
-                  bf.note AS feedback_note
+                  current_brief.version AS brief_feedback_version,
+                  CASE WHEN f.reviewer IS NOT NULL
+                       THEN jsonb_build_object('useful', f.useful, 'note', f.note) END AS brief_feedback
            FROM numbered_cases c
            JOIN transactions t ON t.txn_id = c.txn_id
            JOIN scoring_results s ON s.txn_id = c.txn_id
            LEFT JOIN case_briefs b ON b.case_id = c.case_id
-           LEFT JOIN brief_feedback bf
-             ON bf.case_id = c.case_id AND bf.generation_id = b.generation_id AND bf.reviewer = $2
+           LEFT JOIN LATERAL (SELECT {_RATEABLE_BRIEF_VERSION} AS version) current_brief ON true
+           LEFT JOIN brief_feedback f ON f.case_id = c.case_id
+                AND f.generation = current_brief.version AND f.reviewer = $2
            WHERE c.case_id = $1""", case_id, user.username)
     if row is None:
         raise HTTPException(404, "Không tìm thấy case")
@@ -698,42 +657,30 @@ async def get_case(case_id: int, user: User = Depends(any_reviewer)):
     return {**dict(row), "actions": [dict(a) for a in actions]}
 
 
-@router.post("/{case_id}/brief-feedback")
-async def submit_brief_feedback(
-    case_id: int,
-    body: BriefFeedbackRequest,
-    user: User = Depends(any_reviewer),
-):
-    note = body.note.strip() if body.note else None
-    if body.helpful and (body.issue_category is not None or note is not None):
-        raise HTTPException(422, "Phản hồi hữu ích không cần phân loại hoặc ghi chú")
-    if not body.helpful and body.issue_category is None:
-        raise HTTPException(422, "Hãy chọn lý do brief chưa hữu ích")
-
+@router.put("/{case_id}/brief/feedback")
+async def save_brief_feedback(case_id: int, body: BriefFeedbackRequest, request: Request,
+                              user: User = Depends(any_reviewer)):
+    note = (body.note or "").strip() or None
     async with state.db.write_tx() as conn:
-        current = await conn.fetchrow(
-            """SELECT b.status, b.generation_id
-               FROM cases c LEFT JOIN case_briefs b ON b.case_id = c.case_id
-               WHERE c.case_id = $1""",
-            case_id,
-        )
-        if current is None:
-            raise HTTPException(404, "Không tìm thấy case")
-        if current["status"] != "READY" or current["generation_id"] != body.generation_id:
-            raise HTTPException(409, "Brief đã thay đổi hoặc chưa sẵn sàng; hãy tải lại case")
+        # Serialize with regeneration so the vote applies to the brief that was viewed.
+        version = await conn.fetchval(
+            f"SELECT {_RATEABLE_BRIEF_VERSION} FROM case_briefs b WHERE b.case_id = $1 FOR UPDATE", case_id)
+        if version is None:
+            if not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM cases WHERE case_id = $1)", case_id):
+                raise HTTPException(404, "Case not found.")
+            raise HTTPException(409, "Feedback is available when the brief is ready.")
+        if version != body.brief_version:
+            raise HTTPException(409, "The brief has changed. Reopen the case to rate the latest brief.")
         await conn.execute(
-            """INSERT INTO brief_feedback
-                 (case_id, generation_id, reviewer, helpful, issue_category, note)
-               VALUES ($1, $2, $3, $4, $5, $6)
-               ON CONFLICT (case_id, generation_id, reviewer) DO UPDATE SET
-                 helpful = EXCLUDED.helpful,
-                 issue_category = EXCLUDED.issue_category,
-                 note = EXCLUDED.note,
-                 updated_at = now()""",
-            case_id, body.generation_id, user.username, body.helpful,
-            body.issue_category, note,
-        )
-    return {"case_id": case_id, "generation_id": body.generation_id, "helpful": body.helpful}
+            """INSERT INTO brief_feedback (case_id, generation, reviewer, useful, note)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (case_id, generation, reviewer) DO UPDATE
+                   SET useful = EXCLUDED.useful, note = EXCLUDED.note, updated_at = now()""",
+            case_id, version, user.username, body.useful, note)
+        await write_audit(conn, actor=user.username, event="brief.feedback_saved", entity="case",
+                          entity_id=case_id, detail={"brief_version": version, "useful": body.useful},
+                          trace_id=request.headers.get("x-request-id") or uuid4().hex)
+    return {"useful": body.useful, "note": note}
 
 
 @router.post("/manual", status_code=201)
@@ -883,6 +830,13 @@ async def regenerate_brief(case_id: int, request: Request,
                            user: User = Depends(require_roles(Role.ANALYST, Role.RISK_LEAD))):
     """Analyst tạo lại brief. Giới hạn số lần/giờ để bảo vệ ngân sách token."""
     trace_id = request.headers.get("x-request-id") or uuid4().hex
+    row = await state.db.wfetchrow("SELECT txn_id, risk_level FROM cases WHERE case_id=$1", case_id)
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy case")
+    level = RiskLevel(row["risk_level"])
+    if level == RiskLevel.LOW:
+        raise HTTPException(409, "Chỉ tạo brief cho case MEDIUM hoặc HIGH")
+
     key = f"regen:{case_id}"
     count = await state.redis.incr(key)
     if count == 1:
@@ -890,10 +844,7 @@ async def regenerate_brief(case_id: int, request: Request,
     if count > state.settings.regen_limit_per_hour:
         raise HTTPException(429, "Đã vượt giới hạn tạo lại brief cho case này")
 
-    row = await state.db.wfetchrow("SELECT txn_id, risk_level FROM cases WHERE case_id=$1", case_id)
-    if row is None:
-        raise HTTPException(404, "Không tìm thấy case")
-    env = await enqueue_brief(case_id=case_id, txn_id=row["txn_id"], level=RiskLevel(row["risk_level"]),
+    env = await enqueue_brief(case_id=case_id, txn_id=row["txn_id"], level=level,
                               trace_id=trace_id, regenerate=True, requested_by=user.username)
     async with state.db.write_tx() as conn:
         await write_audit(conn, actor=user.username, event="brief.regenerate", entity="case",

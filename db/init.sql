@@ -2,6 +2,7 @@
 --   scoring-worker : transactions, scoring_results, cases (tạo mới), unscored_queue
 --   analyst-api    : case_actions, cases (đổi trạng thái), case_briefs (tạo PENDING), threshold_configs
 --   llm-worker     : case_briefs (cập nhật kết quả)
+--   analyst-api    : ground_truth_labels (nhãn thật về trễ, chỉ monitoring đọc)
 --   audit_log      : append-only, mọi service được INSERT
 
 CREATE TABLE users (
@@ -98,23 +99,6 @@ CREATE TABLE case_briefs (
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE brief_feedback (
-  id              BIGSERIAL PRIMARY KEY,
-  case_id         BIGINT NOT NULL REFERENCES cases(case_id) ON DELETE CASCADE,
-  generation_id   TEXT NOT NULL,
-  reviewer        TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
-  helpful         BOOLEAN NOT NULL,
-  issue_category  TEXT CHECK (issue_category IN ('INACCURATE', 'MISSING_CONTEXT', 'UNCLEAR', 'OTHER')),
-  note            TEXT CHECK (char_length(note) <= 500),
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (case_id, generation_id, reviewer),
-  CHECK (
-    (helpful AND issue_category IS NULL AND note IS NULL)
-    OR (NOT helpful AND issue_category IS NOT NULL)
-  )
-);
-
 CREATE TABLE case_actions (
   id         BIGSERIAL PRIMARY KEY,
   case_id    BIGINT NOT NULL REFERENCES cases(case_id),
@@ -136,3 +120,12 @@ CREATE TABLE audit_log (
   trace_id  TEXT
 );
 CREATE INDEX idx_audit_entity ON audit_log (entity, entity_id);
+
+-- Nhãn thật (is_fraud) mô phỏng về trễ, chỉ dùng để đánh giá online. Scoring và
+-- LLM KHÔNG đọc bảng này. Không có FK: nhãn có thể đến trước khi giao dịch được ghi.
+CREATE TABLE ground_truth_labels (
+  txn_id       TEXT PRIMARY KEY,
+  is_fraud     BOOLEAN NOT NULL,
+  label_source TEXT,
+  observed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

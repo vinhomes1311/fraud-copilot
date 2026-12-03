@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -15,12 +16,12 @@ from fastapi import HTTPException
 
 import fraud_common.faults as faults
 import scoring_worker.processor as scoring
-from analyst_api.auth import simulator_or_admin
+from analyst_api.auth import User, simulator_or_user
 from analyst_api.routes import admin
 from analyst_api.state import state
 from fraud_common.config import get_settings
 from fraud_common.data_version import file_data_version, normalize_data_version
-from fraud_common.schemas import JobEnvelope, RiskLevel, ScoringOutput, ScoringStatus, ThresholdConfig
+from fraud_common.schemas import JobEnvelope, RiskLevel, Role, ScoringOutput, ScoringStatus, ThresholdConfig
 from llm_worker.rag import STUB_PLAYBOOK_VERSION, ApprovedPlaybookRetriever, StubRetriever, playbook_version
 from simulator import replay
 
@@ -102,6 +103,26 @@ async def test_provider_caches_and_survives_redis_errors(monkeypatch):
     assert (await faults.FaultProvider(redis, ttl_s=0).get()).source == "env"
 
 
+@pytest.mark.asyncio
+async def test_llm_fault_config_runtime_failure_and_clear(monkeypatch):
+    _settings(monkeypatch, llm_stub_fail_rate=0.1)
+    redis = FakeRedis()
+    assert (await faults.read_llm_config(redis)).failure_rate == 0.1
+    await faults.write_llm_config(redis, 1.0, 80, "admin")
+    provider = faults.LLMFaultProvider(redis, ttl_s=0)
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(faults.asyncio, "sleep", fake_sleep)
+    with pytest.raises(faults.InjectedFault, match="LLM"):
+        await provider.inject()
+    assert slept == [0.08]
+    cleared = await faults.clear_llm_config(redis)
+    assert cleared.failure_rate == 0.1 and cleared.active and cleared.source == "env"
+
+
 # ------------------------------------------------------------ scoring worker
 def _processor(monkeypatch, provider):
     conn = AsyncMock()
@@ -168,6 +189,28 @@ async def test_injected_latency_counts_in_scoring_latency_and_data_version_is_st
 
 
 @pytest.mark.asyncio
+async def test_predict_runs_off_the_event_loop(monkeypatch):
+    # The worker runs ML_CONCURRENCY jobs on one event loop; a predict() that
+    # held the loop would stall every other job while it computed.
+    _settings(monkeypatch)
+    processor, _ = _processor(monkeypatch, faults.FaultProvider(FakeRedis(), ttl_s=0))
+    started, release = threading.Event(), threading.Event()
+
+    def slow_predict(features):
+        started.set()
+        release.wait(2)
+        return ScoringOutput(raw_model_score=0.001, calibrated_prob=0.001,
+                             model_version="m1", explanations=[])
+
+    monkeypatch.setattr(scoring, "predict", slow_predict)
+    job = asyncio.create_task(processor.handle(_envelope()))
+    assert await asyncio.to_thread(started.wait, 2)
+    assert not job.done()  # the loop is still free while predict is busy
+    release.set()
+    await job
+
+
+@pytest.mark.asyncio
 async def test_job_timeout_from_injected_latency_propagates(monkeypatch):
     _settings(monkeypatch)
     redis = FakeRedis()
@@ -192,14 +235,21 @@ async def test_fault_endpoints_store_audit_and_clear(monkeypatch):
     state.redis, state.db = FakeRedis(), SimpleNamespace(write_tx=write_tx)
     try:
         body = admin.FaultInjectionUpdate(ml_failure_rate=0.4, ml_latency_ms=250)
-        saved = await admin.put_fault_injection(body, actor="simulator")
+        saved = await admin.put_fault_injection(body, actor=User("analyst1", Role.ANALYST))
         assert saved["failure_rate"] == 0.4 and saved["latency_ms"] == 250 and saved["active"]
-        assert saved["source"] == "simulator" and "ml_job_timeout_ms" in saved
-        assert (await admin.get_fault_injection("admin"))["failure_rate"] == 0.4
+        assert saved["source"] == "analyst1" and "ml_job_timeout_ms" in saved
+        assert saved["llm"]["failure_rate"] == 0 and not saved["llm"]["active"]
+        await admin.put_fault_injection(
+            admin.FaultInjectionUpdate(llm_failure_rate=0.35), actor="admin")
+        ml_only = await admin.put_fault_injection(
+            admin.FaultInjectionUpdate(ml_failure_rate=0.2), actor="simulator")
+        assert ml_only["llm"]["failure_rate"] == 0.35
+        current = await admin.get_fault_injection("admin")
+        assert current["failure_rate"] == 0.2 and current["llm"]["failure_rate"] == 0.35
         cleared = await admin.delete_fault_injection(actor="admin")
         assert cleared["active"] is False
         events = [c.kwargs.get("event") or c.args for c in conn.execute.call_args_list]
-        assert len(conn.execute.call_args_list) == 2 and events
+        assert len(conn.execute.call_args_list) == 4 and events
     finally:
         state.redis, state.db = previous
 
@@ -220,18 +270,16 @@ def test_fault_update_validates_ranges():
 
 
 @pytest.mark.asyncio
-async def test_only_simulator_key_or_admin_may_change_faults(monkeypatch):
+async def test_authenticated_users_may_change_faults(monkeypatch):
     import analyst_api.auth as auth
-    from fraud_common.schemas import Role
 
     monkeypatch.setattr(auth, "require_simulator", AsyncMock(return_value="simulator"))
-    assert await simulator_or_admin("key", None) == "simulator"
-    monkeypatch.setattr(auth, "current_user", AsyncMock(return_value=auth.User("lead1", Role.RISK_LEAD)))
-    with pytest.raises(HTTPException) as exc:
-        await simulator_or_admin(None, object())
-    assert exc.value.status_code == 403
+    assert await simulator_or_user("key", None) == "simulator"
+    analyst = auth.User("analyst1", Role.ANALYST)
+    monkeypatch.setattr(auth, "current_user", AsyncMock(return_value=analyst))
+    assert await simulator_or_user(None, object()) == analyst
     monkeypatch.setattr(auth, "current_user", AsyncMock(return_value=auth.User("admin", Role.ADMIN)))
-    assert await simulator_or_admin(None, object()) == "admin"
+    assert await simulator_or_user(None, object()) == auth.User("admin", Role.ADMIN)
 
 
 # ---------------------------------------------------------------- versions

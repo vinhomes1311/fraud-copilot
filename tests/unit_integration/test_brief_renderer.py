@@ -8,6 +8,7 @@ import pytest
 from benchmarks.compare_llm import ROOT, load_cases
 from llm_worker.api_client import APIClient
 from llm_worker.brief_renderer import case_facts, render_brief, RULE_FACTS
+from llm_worker.fallback import rule_based_brief
 from llm_worker.grounding import check_grounding
 from llm_worker.local_integration import KB_PATH, OllamaClient, project_evidence
 from llm_worker.rag import ApprovedPlaybookRetriever, Chunk
@@ -49,7 +50,8 @@ async def generate(ctx, rules, client_type=OllamaClient):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('client_type', [OllamaClient, APIClient])
-async def test_hour_and_empty_history_are_case_facts_for_both_backends(client_type):
+async def test_hour_and_empty_history_are_case_facts_for_both_backends(client_type, monkeypatch):
+    monkeypatch.setenv('LLM_API_BRIEF_MODE', 'explained')
     ctx = context()
     before = copy.deepcopy(ctx)
     result = await generate(ctx, ['PB-19', 'PB-06', 'PB-12'], client_type)
@@ -99,6 +101,12 @@ async def test_history_windows_and_mean_maximum_stay_distinct():
     assert '108' in result.brief.checklist[1].action and '11.47' in result.brief.checklist[1].action
     assert '403' in result.brief.checklist[2].action and '3.09' in result.brief.checklist[2].action
     assert 'No transactions recorded in the previous 7 days.' not in body(result.brief)
+    amount, history = result.brief.insights
+    assert 'above the recorded 7-day maximum of 403' in amount.deduction
+    assert 'exceeds every recorded purchase' in amount.decision_relevance
+    assert history.id == 'activity_outside_daily_window'
+    assert set(history.evidence) == {'EV-FEATURE-trans_count_7d', 'EV-FEATURE-txn_count_24h'}
+    assert rule_based_brief(ctx).insights == result.brief.insights
 
 
 @pytest.mark.asyncio

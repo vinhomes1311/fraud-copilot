@@ -16,6 +16,7 @@ import json
 import logging
 import time
 from typing import Awaitable, Callable
+from uuid import uuid4
 
 from pydantic import ValidationError
 from redis.asyncio import Redis
@@ -34,9 +35,26 @@ PRIORITY_STEP = 10**13
 _POP_LUA = """
 local r = redis.call('ZPOPMIN', KEYS[1])
 if #r == 0 then return false end
-local job = cjson.decode(r[1])
-redis.call('HSET', KEYS[2], job['job_id'], ARGV[1] .. '|' .. r[1])
-return r[1]
+local ok, job = pcall(cjson.decode, r[1])
+local body = string.match(r[1], '^%s*{(.*)$')
+if not ok or type(job) ~= 'table' or type(job['job_id']) ~= 'string' or not body then
+    return {r[1], ''}
+end
+if redis.call('HEXISTS', KEYS[2], job['job_id']) == 1 then return false end
+-- Keep deadline|JSON compatible with existing entries without re-encoding payload numbers.
+local lease = ARGV[1] .. '|{"_queue_lease":"' .. ARGV[2] .. '",' .. body
+redis.call('HSET', KEYS[2], job['job_id'], lease)
+return {r[1], lease}
+"""
+
+_SETTLE_LUA = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+if ARGV[3] == 'retry' then
+    redis.call('ZADD', KEYS[2], ARGV[4], ARGV[5])
+elseif ARGV[3] == 'dead' then
+    redis.call('LPUSH', KEYS[3], ARGV[5])
+end
+return redis.call('HDEL', KEYS[1], ARGV[1])
 """
 
 DeadHandler = Callable[[JobEnvelope, str], Awaitable[None]]
@@ -61,42 +79,79 @@ class ReliableQueue:
         self.processing = f"{name}:processing"
         self.dead = f"{name}:dead"
         self._pop = redis.register_script(_POP_LUA)
+        self._settle_lease = redis.register_script(_SETTLE_LUA)
 
     # ------------------------------------------------------------- producer
     async def publish(self, env: JobEnvelope) -> None:
-        score = env.priority * PRIORITY_STEP + int(time.time() * 1000)
-        await self.redis.zadd(self.ready, {env.model_dump_json(): score})
+        await self.redis.zadd(self.ready, {env.model_dump_json(): self._score(env)})
+
+    @staticmethod
+    def _score(env: JobEnvelope) -> int:
+        return env.priority * PRIORITY_STEP + int(time.time() * 1000)
+
+    async def publish_many(self, envs: list[JobEnvelope]) -> None:
+        """Publish a batch with one ZADD instead of one round trip per job.
+
+        Scores rise by 1 ms per job so the batch is consumed in list order
+        (jobs with equal scores would come out in JSON-text order instead).
+        """
+        if not envs:
+            return
+        now_ms = int(time.time() * 1000)
+        await self.redis.zadd(self.ready, {
+            env.model_dump_json(): env.priority * PRIORITY_STEP + now_ms + index
+            for index, env in enumerate(envs)
+        })
 
     # ------------------------------------------------------------- consumer
     async def consume(self) -> JobEnvelope | None:
         """Lấy 1 job (không chặn). Trả None nếu hàng đợi trống."""
         deadline = time.time() + self.visibility_timeout_s
-        raw = await self._pop(keys=[self.ready, self.processing], args=[deadline])
-        if raw is None:
+        delivered = await self._pop(keys=[self.ready, self.processing], args=[deadline, uuid4().hex])
+        if not delivered:
             return None
+        raw, lease = delivered
         try:
-            return JobEnvelope.model_validate_json(raw)
+            env = JobEnvelope.model_validate_json(raw)
+            if lease:
+                env._processing_lease = lease
+                return env
         except ValidationError:
-            # message hỏng: không thử lại, đưa thẳng vào dead-letter
-            job_id = json.loads(raw).get("job_id", "unknown")
-            await self.redis.hdel(self.processing, job_id)
-            await self.redis.lpush(self.dead, json.dumps({"raw": raw, "error": "invalid envelope"}))
-            JOBS.labels(self.name, "poison").inc()
-            return None
+            pass
+        dead = json.dumps({"raw": raw, "error": "invalid envelope"})
+        if lease:
+            job_id = json.loads(raw)["job_id"]
+            if not await self._settle(job_id, lease, "dead", payload=dead):
+                return None
+        else:
+            await self.redis.lpush(self.dead, dead)
+        JOBS.labels(self.name, "poison").inc()
+        return None
+
+    async def _settle(self, job_id: str, lease: str, action: str = "ack",
+                      score: int = 0, payload: str = "") -> bool:
+        return bool(await self._settle_lease(
+            keys=[self.processing, self.ready, self.dead],
+            args=[job_id, lease, action, score, payload],
+        ))
 
     async def ack(self, env: JobEnvelope) -> None:
-        await self.redis.hdel(self.processing, env.job_id)
+        if env._processing_lease is not None:
+            await self._settle(env.job_id, env._processing_lease)
 
     async def nack(self, env: JobEnvelope, error: str) -> bool:
         """Báo lỗi. Trả True nếu sẽ thử lại, False nếu đã vào dead-letter."""
-        if not await self.redis.hdel(self.processing, env.job_id):
-            return True  # reaper đã xử lý job này rồi
-        return await self._retry_or_dead(env, error)
+        if env._processing_lease is None:
+            return True
+        retried = await self._retry_or_dead(env, env._processing_lease, error)
+        return retried is not False
 
-    async def _retry_or_dead(self, env: JobEnvelope, error: str) -> bool:
+    async def _retry_or_dead(self, env: JobEnvelope, lease: str, error: str) -> bool | None:
         env = env.model_copy(update={"attempts": env.attempts + 1})
         if env.attempts >= self.max_attempts:
-            await self.redis.lpush(self.dead, json.dumps({"job": env.model_dump(mode="json"), "error": error}))
+            dead = json.dumps({"job": env.model_dump(mode="json"), "error": error})
+            if not await self._settle(env.job_id, lease, "dead", payload=dead):
+                return None
             JOBS.labels(self.name, "dead").inc()
             log.error("job vào dead-letter", extra={"ctx": {
                 "queue": self.name, "job_id": env.job_id, "trace_id": env.trace_id, "error": error}})
@@ -107,7 +162,8 @@ class ReliableQueue:
                     log.exception("on_dead handler lỗi")
             return False
         await asyncio.sleep(min(0.2 * 2 ** env.attempts, 3.0))   # backoff ngắn
-        await self.publish(env)
+        if not await self._settle(env.job_id, lease, "retry", self._score(env), env.model_dump_json()):
+            return None
         JOBS.labels(self.name, "retry").inc()
         return True
 
@@ -117,9 +173,15 @@ class ReliableQueue:
         now, n = time.time(), 0
         for job_id, val in (await self.redis.hgetall(self.processing)).items():
             deadline_s, raw = val.split("|", 1)
-            if float(deadline_s) < now and await self.redis.hdel(self.processing, job_id):
-                await self._retry_or_dead(JobEnvelope.model_validate_json(raw), "visibility timeout expired")
-                n += 1
+            if float(deadline_s) < now:
+                try:
+                    env = JobEnvelope.model_validate_json(raw)
+                except ValidationError:
+                    dead = json.dumps({"raw": raw, "error": "invalid envelope"})
+                    n += await self._settle(job_id, val, "dead", payload=dead)
+                    continue
+                settled = await self._retry_or_dead(env, val, "visibility timeout expired")
+                n += settled is not None
         return n
 
     async def depth(self) -> dict[str, int]:

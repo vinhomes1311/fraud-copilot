@@ -17,6 +17,17 @@ def describe_signal(explanation: dict[str, Any]) -> str:
     return f"{label}: {reason}{suffix}"
 
 
+def insights_from_context(ctx: dict[str, Any]):
+    from .analyst_insights import brief_insights
+    from .local_integration import project_evidence
+
+    try:
+        return brief_insights(project_evidence(ctx))
+    except (KeyError, TypeError, ValueError):
+        # A partial or invalid scoring record can still receive the minimal brief.
+        return []
+
+
 def rule_based_brief(ctx: dict[str, Any]) -> BriefContent:
     tx = ctx.get("transaction", {})
     return BriefContent(
@@ -30,4 +41,5 @@ def rule_based_brief(ctx: dict[str, Any]) -> BriefContent:
         ],
         citations=[],
         source="rule_based",
+        insights=insights_from_context(ctx),
     )

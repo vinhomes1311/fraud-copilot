@@ -40,7 +40,7 @@ async def test_migration_chain_is_ordered_and_idempotent():
         await admin.execute("DROP TABLE IF EXISTS brief_feedback")
 
         migrations = sorted((ROOT / "db/migrations").glob("*.sql"))
-        assert [p.name[:3] for p in migrations] == ["001", "002", "003", "004", "005"]
+        assert [p.name[:3] for p in migrations] == ["001", "002", "003", "004", "005", "006"]
         for path in migrations:
             await admin.execute(path.read_text(encoding="utf-8"))
         for path in migrations:
@@ -58,6 +58,7 @@ async def test_migration_chain_is_ordered_and_idempotent():
         assert "case_briefs.generation_id" in columns
         assert "transactions.data_version" in columns
         assert "case_briefs.playbook_version" in columns
+        assert "brief_feedback.generation" in columns
         assert "brief_feedback.note" in columns
 
         threshold = await admin.fetchrow(

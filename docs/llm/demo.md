@@ -1,59 +1,10 @@
-# LLM local cho demo
+# Tham khảo thử nghiệm LLM local
 
 Phạm vi: Ollama, semantic retrieval, tạo brief, grounding và cấu hình LLM worker.
 Máy host ứng dụng vẫn chịu trách nhiệm Redis/PostgreSQL, artifact ML và frontend.
 
-## Cấu hình bàn giao
-
-`docker-compose.ollama.yml` mặc định chọn `qwen2.5:3b` và semantic retrieval.
-`OLLAMA_MODEL` có giá trị trong shell hoặc `.env` sẽ ghi đè model mặc định.
-Đây là default cấu hình, không phải cơ chế chuyển model khi inference lỗi;
-khi hết lượt retry, worker tạo brief rule-based trong Python.
-
-Máy host cần Ollama và hai model đã tải trước:
-
-```powershell
-ollama pull qwen2.5:3b
-ollama pull embeddinggemma:300m
-```
-
-Trong `.env` của ứng dụng, thay các giá trị LLM hiện có bằng:
-
-```dotenv
-LLM_PROVIDER=ollama
-LLM_RETRIEVER=ollama
-OLLAMA_BASE_URL=http://host.docker.internal:11434
-OLLAMA_MODEL=qwen2.5:3b
-OLLAMA_EMBED_MODEL=embeddinggemma:300m
-OLLAMA_MAX_COMPLETION_TOKENS=1024
-OLLAMA_KEEP_ALIVE=10m
-OLLAMA_EMBED_KEEP_ALIVE=0
-OLLAMA_EMBED_CACHE_TTL_S=300
-LLM_CONCURRENCY=1
-LLM_JOB_TIMEOUT_S=120
-LLM_VISIBILITY_TIMEOUT_S=300
-```
-
-`host.docker.internal` dùng khi Ollama chạy trên host của Docker. Nếu Ollama ở máy
-khác, dùng IP LAN máy đó. Khi chạy worker bằng Python trực tiếp trên cùng máy
-Ollama, dùng `http://127.0.0.1:11434`.
-
-Ollama cần lắng nghe trên interface mà container/máy ứng dụng truy cập được.
-Trên Windows, thoát Ollama ở khay hệ thống rồi chạy trong một PowerShell riêng:
-
-```powershell
-$env:OLLAMA_HOST = '0.0.0.0:11434'
-$env:OLLAMA_NUM_PARALLEL = '1'
-ollama serve
-```
-
-Giữ cửa sổ đó mở. Chỉ cho phép truy cập cổng 11434 từ mạng/máy demo cần thiết.
-Khởi động stack ở thư mục repo:
-
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.ollama.yml up --build -d
-docker compose -f docker-compose.yml -f docker-compose.ollama.yml logs -f llm-worker
-```
+[Cấu hình bàn giao](localhost-haiku.md) dùng Haiku. Xem
+[hướng dẫn benchmark](../benchmarks/README.md) để đo Ollama trên host.
 
 ## Các tối ưu và giới hạn
 

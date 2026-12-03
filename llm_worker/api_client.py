@@ -1,5 +1,6 @@
 """Chat Completions adapter; queue owns retries and the overall stage deadline."""
 import copy
+from contextlib import nullcontext
 import json
 import os
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ from .local_integration import OllamaClient
 from .prompts import BRIEF_SYSTEM_PROMPT
 from .narrative import prompt_payload
 from . import grounded_selection
+from .analyst_insights import available_insights
 
 
 _429_HINTS = {
@@ -46,7 +48,7 @@ def _http_error(response):
 class APIClient(OllamaClient):
     """Reuse the same evidence projection, selection validation and brief renderer."""
 
-    def __init__(self):
+    def __init__(self, *, playbook=None, http=None):
         self.base_url = os.getenv('LLM_API_BASE_URL', 'https://api.openai.com/v1').strip().rstrip('/')
         self.model = os.getenv('LLM_API_MODEL', 'gpt-5.4-mini').strip()
         self._key = os.getenv('LLM_API_KEY', '').strip()
@@ -69,6 +71,8 @@ class APIClient(OllamaClient):
         self.max_tokens = int(os.getenv('LLM_API_MAX_COMPLETION_TOKENS', '1024'))
         if self.max_tokens <= 0:
             raise ValueError('LLM_API_MAX_COMPLETION_TOKENS must be positive')
+        super().__init__(max_tokens=self.max_tokens, playbook=playbook, http=http)
+        self._http = http
         # Optional because compatible providers/models have different capabilities.
         self.reasoning_effort = os.getenv('LLM_API_REASONING_EFFORT', '').strip()
         if self.reasoning_effort not in ('', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
@@ -78,7 +82,8 @@ class APIClient(OllamaClient):
         self.thinking = os.getenv('LLM_API_THINKING', '').strip()
         if self.thinking not in ('', 'disabled'):
             raise ValueError('LLM_API_THINKING must be empty or disabled')
-        self.brief_mode = os.getenv('LLM_API_BRIEF_MODE', 'explained').strip()
+        default_mode = 'grounded_selection' if self.model == 'claude-haiku-5-5' else 'explained'
+        self.brief_mode = os.getenv('LLM_API_BRIEF_MODE', '').strip() or default_mode
         if self.brief_mode not in ('explained', 'grounded_selection'):
             raise ValueError('Invalid LLM_API_BRIEF_MODE')
         if self.brief_mode == 'grounded_selection' and self.response_format != 'json_schema':
@@ -86,12 +91,15 @@ class APIClient(OllamaClient):
 
     def selection_schema(self, evidence, selected_chunks):
         if self.brief_mode == 'grounded_selection':
-            return grounded_selection.selection_schema(selected_chunks)
+            return grounded_selection.selection_schema(selected_chunks, probability_unavailable='EV-PROB' not in evidence,
+                                                       insight_ids=available_insights(evidence))
         return super().selection_schema(evidence, selected_chunks)
 
     def resolve_selection(self, content, schema, evidence, required):
         if self.brief_mode == 'grounded_selection':
-            return grounded_selection.parse_option(content, schema), None
+            rules, insight_id = grounded_selection.parse_selection(content, schema)
+            insight = None if insight_id == grounded_selection.NO_INSIGHT else available_insights(evidence)[insight_id]
+            return rules, None, insight
         return super().resolve_selection(content, schema, evidence, required)
 
     def format_rationales(self, raw, rules, evidence):
@@ -101,8 +109,11 @@ class APIClient(OllamaClient):
 
     def prompt(self, schema, evidence, chunks):
         if self.brief_mode == 'grounded_selection':
-            return grounded_selection.SYSTEM_PROMPT, grounded_selection.selection_payload(evidence, chunks, schema)
-        return BRIEF_SYSTEM_PROMPT, prompt_payload(evidence, chunks)
+            return self.system_prompt(), grounded_selection.selection_payload(evidence, chunks, schema)
+        return self.system_prompt(), prompt_payload(evidence, chunks)
+
+    def system_prompt(self):
+        return grounded_selection.SYSTEM_PROMPT if self.brief_mode == 'grounded_selection' else BRIEF_SYSTEM_PROMPT
 
     def model_name(self):
         return self.model
@@ -143,8 +154,9 @@ class APIClient(OllamaClient):
         if self.thinking:
             payload['thinking'] = {'type': self.thinking}
         try:
-            async with httpx.AsyncClient(timeout=get_settings().llm_job_timeout_s,
-                                         follow_redirects=False) as client:
+            transport = nullcontext(self._http) if self._http is not None else httpx.AsyncClient(
+                timeout=get_settings().llm_job_timeout_s, follow_redirects=False)
+            async with transport as client:
                 response = await client.post(self.base_url + '/chat/completions',
                     headers={'Authorization': 'Bearer ' + self._key}, json=payload)
         except httpx.TimeoutException:

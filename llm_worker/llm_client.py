@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-import random
+import hashlib
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from fraud_common.config import get_settings
 from fraud_common.schemas import BriefContent, ChecklistItem, Citation
 
-from .fallback import describe_signal
+from .fallback import describe_signal, insights_from_context
 from .rag import Chunk
 
-PROMPT_VERSION = "grounded-kaggle-sparkov-v11-explained-brief-en"
-GROUNDED_SELECTION_PROMPT_VERSION = "grounded-kaggle-sparkov-v29-selection-en"
+PROMPT_VERSION = "grounded-kaggle-sparkov-v12-explained-brief-en"
+GROUNDED_SELECTION_PROMPT_VERSION = "grounded-kaggle-sparkov-v32-selection-en"
 
 
 @dataclass
@@ -21,10 +21,15 @@ class LLMResult:
     brief: BriefContent
     tokens_used: int
     model_name: str
+    system_prompt: str | None = None
 
     @property
     def prompt_version(self):
-        return GROUNDED_SELECTION_PROMPT_VERSION if self.brief.rationale_origin == 'renderer' else PROMPT_VERSION
+        version = GROUNDED_SELECTION_PROMPT_VERSION if self.brief.rationale_origin == 'renderer' else PROMPT_VERSION
+        if self.system_prompt is None:
+            return version
+        digest = hashlib.sha256(self.system_prompt.encode('utf-8')).hexdigest()
+        return f"{version}#sha256:{digest}"
 
 
 class LLMClient(Protocol):
@@ -35,8 +40,6 @@ class StubLLMClient:
     async def generate(self, ctx: dict[str, Any], chunks: list[Chunk]) -> LLMResult:
         s = get_settings()
         await asyncio.sleep(s.llm_stub_latency_s)                  # giả lập độ trễ
-        if random.random() < s.llm_stub_fail_rate:                  # giả lập lỗi để test breaker/fallback
-            raise RuntimeError("stub LLM failure")
         tx = ctx["transaction"]
         brief = BriefContent(
             summary=(f"Transaction {ctx['txn_id']}, amount {tx.get('amt')} at {tx.get('merchant')} "
@@ -48,18 +51,19 @@ class StubLLMClient:
             citations=[Citation(section_id=c.section_id, rule_code=c.rule_code, quote=c.text[:80])
                        for c in chunks],
             source="llm",
+            insights=insights_from_context(ctx),
         )
         tokens = (len(str(ctx)) + sum(len(c.text) for c in chunks)) // 4 + 300
         return LLMResult(brief=brief, tokens_used=tokens, model_name="stub-llm")
 
 
-def get_llm_client() -> LLMClient:
+def get_llm_client(*, playbook=None, http=None) -> LLMClient:
     if get_settings().llm_provider == "stub":
         return StubLLMClient()
     if get_settings().llm_provider == "api":
         from .api_client import APIClient
-        return APIClient()
+        return APIClient(playbook=playbook, http=http)
     if get_settings().llm_provider == "ollama":
         from .local_integration import OllamaClient
-        return OllamaClient()
+        return OllamaClient(playbook=playbook, http=http)
     raise NotImplementedError("Chưa cấu hình LLM thật: thêm client mới vào llm_client.py")

@@ -7,7 +7,7 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 > **Trạng thái hiện tại:** hạ tầng giao tiếp, hợp đồng dữ liệu, retry/timeout,
 > circuit breaker, RBAC, audit log, metrics và dashboard đã có implementation. LLM hỗ trợ
 > API online, Ollama và stub; phần chấm điểm ML vẫn là implementation demo.
-> Xem [hướng dẫn API online](docs/llm/api-adapter.md) để chọn model mà không cần train lại LLM.
+> Để chấm và trải nghiệm dự án, bắt đầu với [chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker).
 
 ## Mục lục
 
@@ -16,7 +16,6 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 - [Thiết lập và train model](#thiết-lập-và-train-model)
 - [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Dùng LLM online qua API](#dùng-llm-online-qua-api)
-- [Chạy và debug trong VS Code](#chạy-và-debug-trong-vs-code)
 - [Dashboard](#dashboard)
 - [API](#api)
 - [Simulator](#simulator)
@@ -64,8 +63,9 @@ Các queue dùng at-least-once delivery. Mỗi queue có vùng `ready`, `process
 
 ## Thiết lập và train model
 
-Model baseline đã có trong repository, nên có thể chạy demo mà không tải dataset
-hay train lại. Muốn tự train, cài dependency và tải Sparkov từ Kaggle:
+Model baseline đã có trong repository nên có thể chạy demo mà không cần tải
+dataset hay train lại. Nếu muốn huấn luyện lại, cài dependency và đặt dữ liệu
+Sparkov vào `data\`:
 
 ```powershell
 git clone https://github.com/vinhomes1311/fraud-copilot.git
@@ -81,15 +81,35 @@ artifact và so sánh model nằm trong [ml_pipeline/](ml_pipeline/).
 
 ## Chạy nhanh bằng Docker
 
-Từ thư mục gốc repository:
+Từ thư mục gốc repository, sao chép `.env.example` nếu chưa có `.env`, rồi
+điền Anthropic API key vào `LLM_API_KEY`. Cấu hình mẫu chạy Claude Haiku với
+playbook có sẵn. Để chạy web replay, đặt `fraudTest.csv` vào `data/`. Thêm
+`fraudTrain.csv` để nạp lịch sử giao dịch trước khi replay.
 
-```bash
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Điền LLM_API_KEY trong .env trước khi khởi động.
 docker compose up --build -d
 docker compose ps
-curl http://localhost:8080/healthz
+Invoke-RestMethod http://localhost:8080/healthz
 ```
 
-Dashboard mở tại <http://localhost:8080/>.
+Mở dashboard tại <http://localhost:8080/> trên máy chạy Docker. Các thành viên
+trong cùng mạng có thể dùng `http://<IP-máy-host>:8080` nếu firewall cho phép.
+Nếu triển khai trên máy chủ public, chia sẻ URL của máy chủ.
+
+Để kiểm tra scoring và brief ngay,
+chạy ca tổng hợp sau. Lệnh in mã giao dịch để tìm trong Review Queue và có thể tính phí
+API. Ca kiểm tra dùng model có sẵn và chạy được khi chưa tải dữ liệu replay.
+
+```powershell
+docker compose exec -T analyst-api python -m simulator.submission_smoke
+```
+
+Bất kỳ tài khoản đã đăng nhập nào cũng có mục **Fault Injection** để mô phỏng
+dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
+ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
+lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
 
 Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
 điều khiển. Trạng thái,
@@ -137,66 +157,16 @@ docker compose down -v
 
 | Thành phần | Cổng | Ghi chú |
 |---|---:|---|
-| Nginx / dashboard / API gateway | `8080` | Cổng public duy nhất của stack |
-| Analyst API trực tiếp | `8000` | Chỉ mở trong compose dev |
-| PostgreSQL | `5432` | Chỉ mở trong compose dev |
-| Redis | `6379` | Chỉ mở trong compose dev |
-| PgBouncer write/read | `6432` / `6433` | Chỉ mở trong compose dev |
-| Prometheus | `9090` | Chỉ mở trong compose dev |
+| Nginx / dashboard / API gateway | `8080` | Mở trên các giao diện mạng của máy host |
+| Analyst API, PostgreSQL, Redis, PgBouncer và Prometheus | Mạng Compose | Truy cập qua service name từ container |
 
 ## Dùng LLM online qua API
 
-Copy `.env.example` thành `.env` nếu chưa có, điền `LLM_API_KEY` trong editor trên
-máy của bạn và giữ `LLM_PROVIDER=api`. Cấu hình mẫu dùng `gpt-5.4-mini`; có thể đổi
-model hoặc endpoint mà không train lại LLM. `.env` không được commit vào Git.
-
-```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-# Điền API key vào .env trước khi chạy lệnh dưới.
-docker compose -f docker-compose.yml -f docker-compose.api.yml up --build -d
-```
-
-Dashboard tiếp tục dùng tại <http://localhost:8080/>. Với `.env` đã điền đầy đủ,
-`docker compose up --build -d` cũng chuyển LLM worker sang API. Không cấu hình
-`LLM_PROVIDER` thì demo dùng stub. `LLM_RETRIEVER=playbook` dùng toàn bộ playbook
-nhỏ hiện có, không cần Ollama/GPU hay embedding model.
-
-Khi chạy Python/VS Code, cài requirements rồi kiểm tra:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m llm_worker.smoke_test
-# Một request dữ liệu giả đến API thật, có thể phát sinh phí:
-.\.venv\Scripts\python.exe -m llm_worker.smoke_test --live
-```
-
-Python tự nạp `.env` ở thư mục dự án; biến môi trường trong shell được ưu tiên.
-Smoke mặc định chỉ kiểm tra cấu hình; `--live` mới gọi API. LLM chọn evidence và
-checklist ID; ứng dụng kiểm tra nguồn và dựng brief có citation trước khi lưu DB.
-Chi tiết model, reasoning effort, token budget và lỗi quota/credit xem
-[docs/llm/api-adapter.md](docs/llm/api-adapter.md). Local Ollama được mô tả ở
-[hướng dẫn Ollama local](docs/llm/local-integration.md).
-
-## Chạy và debug trong VS Code
-
-Compose dev chỉ chạy hạ tầng và mở các cổng nội bộ ra máy host:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-  up -d redis postgres pgbouncer-write pgbouncer-read
-```
-
-Sau đó chạy các process Python trong terminal hoặc VS Code:
-
-```bash
-python -m uvicorn analyst_api.main:app --host 0.0.0.0 --port 8000
-python -m scoring_worker.main
-python -m llm_worker.main
-```
-
-Nếu chạy ngoài Docker, các giá trị mặc định trong `fraud_common/config.py` sẽ
-trỏ tới Redis `localhost:6379` và PgBouncer `localhost:6432/6433`. Có thể đặt
-biến môi trường hoặc `.env` trước khi khởi động process nếu dùng endpoint khác.
+Brief của ca MEDIUM và HIGH dùng Haiku để chọn checklist. Ứng dụng kiểm tra
+nguồn và dựng brief có citation trước khi lưu DB. Sau khi đổi `.env`, chạy
+`docker compose up -d llm-worker` để nạp cấu hình mới. Giữ API key trong `.env`
+cục bộ. Xem [hướng dẫn Haiku](docs/llm/localhost-haiku.md) để kiểm tra cấu hình
+và [tài liệu adapter](docs/llm/api-adapter.md) để xử lý lỗi API.
 
 ## Dashboard
 
@@ -224,9 +194,7 @@ hay chặn luồng xét duyệt.
 
 ## API
 
-API JSON có prefix `/api/v1`. Tài liệu OpenAPI tự sinh ở
-<http://localhost:8000/docs> khi dùng compose dev; qua Nginx có thể dùng
-<http://localhost:8080/docs>.
+API JSON có prefix `/api/v1`. Tài liệu OpenAPI ở <http://localhost:8080/docs>.
 
 ### Đăng nhập
 
@@ -279,8 +247,8 @@ mật khẩu đã hash.
 | `POST` | `/api/v1/cases/{case_id}/notes` | Analyst, Risk Lead | Thêm note append-only |
 | `PUT` | `/api/v1/cases/{case_id}/assign` | Analyst, Risk Lead | Gán hoặc bỏ gán case |
 | `POST` | `/api/v1/cases/{case_id}/resolve` | Risk Lead | `CLOSE` hoặc `RETURN` case escalated |
-| `POST` | `/api/v1/cases/{case_id}/brief:regenerate` | Analyst, Risk Lead | Queue tạo lại brief |
-| `POST` | `/api/v1/cases/{case_id}/brief-feedback` | Analyst, Risk Lead | Lưu đánh giá và lý do brief chưa hữu ích |
+| `POST` | `/api/v1/cases/{case_id}/brief:regenerate` | Analyst, Risk Lead | Tạo lại brief cho case MEDIUM/HIGH; case LOW trả HTTP 409 |
+| `PUT` | `/api/v1/cases/{case_id}/brief/feedback` | Analyst, Risk Lead | Lưu/cập nhật đánh giá hữu ích và ghi chú tùy chọn cho brief |
 | `GET` / `PUT` | `/api/v1/admin/threshold-config` | Admin | Đọc/cập nhật ngưỡng risk có version |
 | `GET` | `/api/v1/admin/queues` | Admin | Độ sâu các queue |
 | `GET` | `/healthz` | Public | Health check |
@@ -330,6 +298,67 @@ python -m simulator.replay --csv data/fraudTrain.csv --tps 10 \
 | `--ml-latency-ms` | `0` | Độ trễ giả lập thêm vào bước ML inference |
 | `--ml-fault-drain-s` | `5` | Chờ bao lâu sau khi gửi xong mới tắt tiêm lỗi ML |
 | `--keep-ml-faults` | tắt | Giữ cấu hình lỗi ML sau khi chạy xong |
+| `--history-csv` | không có | CSV lịch sử nạp thẳng vào DB trước khi replay (lặp lại được) |
+| `--history-days` | `7` | Số ngày lịch sử nạp trước giao dịch đầu tiên |
+| `--db-url` | `DB_WRITE_URL` | DB để nạp lịch sử |
+
+### Nạp sẵn lịch sử thẻ
+
+Lúc train, feature lịch sử (`trans_count_7d`, `time_since_last_trans_sec`, …) tính
+trên toàn bộ quá khứ của thẻ. Replay vào DB trống thì mọi thẻ trông như thẻ mới
+và tỉ lệ review tăng vọt. `--history-csv` ghi vào bảng `transactions` mọi giao
+dịch trong 7 ngày trước giao dịch đầu tiên, cộng giao dịch gần nhất trước đó của
+mỗi thẻ. Các dòng này không được chấm điểm và không tạo case
+(`trace_id = history-preload`, `data_version = history:<file>`).
+
+```bash
+python -m simulator.replay --csv data/fraudTest.csv --limit 2000 \
+  --history-csv data/fraudTrain.csv --history-csv data/fraudTest.csv
+# hoặc nạp riêng, không replay:
+python -m simulator.history --history-csv data/fraudTrain.csv --history-csv data/fraudTest.csv \
+  --replay-csv data/fraudTest.csv
+```
+
+Việc nạp chạy trên máy host và ghi thẳng vào Postgres (mặc định qua
+`localhost:6432`), nên `PII_SALT` phải giống của scoring-worker để mã thẻ khớp nhau.
+
+Simulator trên web (nút **Run Simulator**) tự làm việc này: khi Analyst API khởi
+động, nếu DB chưa có lịch sử trước dòng đầu của `fraudTest.csv` (21/6/2020) thì nạp
+7 ngày cuối của `fraudTrain.csv` (khoảng 20.000 dòng, mất khoảng 30–40 giây). Replay
+từ đầu chờ nạp xong mới gửi lô đầu tiên; ô tốc độ hiện "Loading 7 days of card
+history…". Nút Reset không xoá các dòng lịch sử này.
+
+### Nhãn thật về trễ
+
+Nhãn `is_fraud` không bao giờ đi cùng giao dịch. Để đo chất lượng phát hiện lúc
+chạy, simulator gửi nhãn **sau** một độ trễ tới `POST /api/v1/labels` (API key
+simulator hoặc admin). Nhãn được lưu ở bảng riêng `ground_truth_labels`; scoring,
+LLM và màn hình case không đọc bảng này (có test kiểm tra).
+
+```bash
+# Nhãn của mỗi giao dịch về sau 30 giây
+python -m simulator.replay --csv data/fraudTest.csv --limit 2000 --label-delay-s 30
+# Hoặc gửi cả file nhãn sau khi replay xong (nhãn về rất trễ)
+python -m simulator.labels --labels data/labels.csv
+```
+
+Trên web, panel "Online Detection · Delayed Labels" của Dashboard có nút **Send
+labels · 100 oldest frauds** (`POST /api/v1/demo/labels`). Mỗi lần bấm, hệ thống
+lấy nhãn thật trong `fraudTest.csv` cho các giao dịch của simulator trên web đã
+được chấm điểm mà chưa có nhãn, **cũ nhất trước** theo thời gian giao dịch, cho tới
+khi đủ 100 gian lận. Giao dịch hợp lệ trong cùng khoảng đó cũng nhận nhãn, nếu
+không thì không đếm được báo nhầm. Với tỉ lệ gian lận khoảng 0.4%, 100 gian lận
+ứng với khoảng 25.000 giao dịch; nếu chưa đủ thì gán nhãn hết phần đang chờ.
+Nút Reset xoá luôn nhãn của giao dịch simulator.
+
+`GET /api/v1/monitoring/performance?window=50000` lấy tối đa 50.000 giao dịch đã
+có nhãn được chấm gần nhất (nhãn thường về giao dịch cũ trước, nên không xét giao
+dịch mới nhất) và trả về recall/precision của nhóm Medium+High, số gian lận bị
+xếp Low, tỉ lệ đã có nhãn và độ trễ nhãn (p50/p95). Giao dịch chưa có nhãn được
+đếm là `pending`, không bị đoán. Recall chỉ được đánh giá khi cửa sổ có ít nhất 20 gian
+lận đã có nhãn; dưới `ONLINE_RECALL_TARGET` (mặc định 0.9) thì trạng thái là
+`below_target` và cảnh báo Prometheus `FraudOnlineRecallLow` bật. Dashboard có
+panel "Online Detection · Delayed Labels".
 
 ### Tiêm lỗi dịch vụ ML
 
@@ -373,8 +402,6 @@ Compose đã cung cấp các giá trị mặc định phù hợp cho local devel
 cần thay tối thiểu `JWT_SECRET`, `SIMULATOR_API_KEY`, `PII_SALT` và thông tin
 PostgreSQL bằng secret manager hoặc environment injection.
 
-| Biến | Mặc định | Mục đích |
-|---|---|---|
 | Biến | Mục đích |
 |---|---|
 | `REDIS_URL`, `DB_WRITE_URL`, `DB_READ_URL` | Kết nối Redis/PostgreSQL |
@@ -390,7 +417,7 @@ Giá trị mặc định và các tùy chọn khác xem [`.env.example`](.env.ex
 Để thử circuit breaker và fallback:
 
 ```bash
-LLM_STUB_FAIL_RATE=0.5 docker compose up -d --build
+LLM_PROVIDER=stub LLM_STUB_FAIL_RATE=0.5 docker compose up -d --build
 ```
 
 ## Observability

@@ -1,4 +1,4 @@
-"""Cần Redis đang chạy ở localhost:6379 (docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d redis).
+"""Cần Redis đang chạy ở URL FRAUD_TEST_REDIS_URL hoặc localhost:6379.
 Tự bỏ qua nếu không kết nối được."""
 import asyncio
 import os
@@ -58,7 +58,13 @@ def test_priority_order_ack_and_dead_letter():
         assert stuck is not None
         await asyncio.sleep(0.3)
         assert await q.reap_expired() == 1
-        assert (await q.consume()).payload["n"] == 3
+        recovered = await q.consume()
+        assert recovered.payload["n"] == 3 and recovered.attempts == stuck.attempts + 1
+        await q.ack(stuck)
+        await q.nack(stuck, "late failure")
+        assert (await q.depth())["processing"] == 1
+        await q.ack(recovered)
+        assert (await q.depth())["processing"] == 0
         await r.delete(q.ready, q.processing, q.dead)
         await r.aclose()
 

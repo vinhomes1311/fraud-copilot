@@ -62,8 +62,7 @@ class Settings:
     model_required: bool = _s("MODEL_REQUIRED", "true").lower() == "true"
     enable_fault_lab: bool = _s("ENABLE_FAULT_LAB", "false").strip().lower() == "true"
 
-    # Service fault injection (FR-07 tests). Static defaults; the simulator/admin
-    # can override them at runtime through PUT /api/v1/admin/fault-injection.
+    # Service fault injection (FR-07); runtime overrides are shared through Redis.
     fault_injection_enabled: bool = _s("FAULT_INJECTION_ENABLED", "true").lower() == "true"
     ml_fault_rate: float = _f("ML_FAULT_RATE", 0.0)
     ml_fault_latency_ms: float = _f("ML_FAULT_LATENCY_MS", 0.0)
@@ -71,6 +70,9 @@ class Settings:
 
     # Drift monitoring (FR-10)
     drift_monitor_interval_s: float = _f("DRIFT_MONITOR_INTERVAL_S", 60.0)
+    # Delayed ground-truth labels: alert when Medium+High recall on labelled
+    # traffic falls below this (test recall at the chosen thresholds is ~98%).
+    online_recall_target: float = _f("ONLINE_RECALL_TARGET", 0.9)
 
     # Hàng đợi LLM (Cold Path)
     llm_concurrency: int = _i("LLM_CONCURRENCY", 2)
