@@ -17,6 +17,9 @@ window.RiskReview = (() => {
     amt_to_max_7d_ratio: "Amount-to-maximum ratio (7 days)", amt_vs_avg_ratio: "Amount-to-average ratio (24 hours)",
     customer_merchant_distance_km: "Home-to-merchant distance", dist_home_merchant_km: "Home-to-merchant distance",
     time_since_last_trans_sec: "Time since previous transaction", customer_age: "Customer age",
+    prev_amt: "Previous transaction amount", amt_to_prev_ratio: "Amount vs. previous transaction",
+    time_since_prev2_sec: "Time since the second-to-last transaction",
+    prev_merchant_distance_km: "Distance from previous merchant", speed_from_prev_kmh: "Travel speed from previous merchant",
     city_pop: "City population", transaction_dayofweek: "Day of week", transaction_month: "Transaction month",
     transaction_day: "Transaction day", is_weekend: "Weekend transaction", merchant: "Merchant", category: "Category",
   };

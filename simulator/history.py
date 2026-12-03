@@ -7,7 +7,8 @@ như thẻ mới (trans_count_7d = 0, time_since_last = -1) và tỉ lệ review
 
 Module này ghi vào ``transactions`` các giao dịch trước thời điểm replay bắt đầu:
 * mọi giao dịch trong ``days`` ngày cuối (đủ cho các cửa sổ 1h/24h/7d);
-* với mỗi thẻ, giao dịch gần nhất trước cửa sổ đó (cho time_since_last_trans_sec).
+* với mỗi thẻ, tối đa 2 giao dịch gần nhất trước cửa sổ đó, đủ để thẻ có 2 giao dịch
+  liền trước (cho time_since_last_trans_sec và các feature prev_*).
 
 Các dòng này chỉ là lịch sử: không chấm điểm, không tạo case, không vào hàng đợi.
 Chúng mang ``trace_id = history-preload`` và ``data_version = history:<file>``.
@@ -28,6 +29,7 @@ from scoring_worker.pipeline.pii import mask_pii
 
 HISTORY_TRACE_ID = "history-preload"
 DEFAULT_DAYS = 7.0
+PREVIOUS_NEEDED = 2            # prev_amt, time_since_prev2_sec need the last two transactions
 TIME_FIELD = "trans_date_trans_time"
 NUM_FIELDS = {"amt": float, "lat": float, "long": float, "merch_lat": float, "merch_long": float,
               "city_pop": int, "unix_time": int}
@@ -62,12 +64,13 @@ def parse_time(value: str) -> datetime:
 
 def select_history(paths: Iterable[str | Path], start: datetime, days: float = DEFAULT_DAYS,
                    exclude: set[str] | None = None) -> list[HistoryRow]:
-    """Các dòng trong ``[start - days, start)`` cộng dòng cuối của mỗi thẻ trước đó."""
+    """Các dòng trong ``[start - days, start)`` cộng, cho mỗi thẻ có dưới 2 dòng trong
+    cửa sổ, các dòng gần nhất trước đó để thẻ có đủ 2 giao dịch liền trước."""
     start = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
     window_start = start - timedelta(days=days)
     exclude = exclude or set()
     in_window: list[HistoryRow] = []
-    last_before: dict[str, HistoryRow] = {}
+    last_before: dict[str, list[HistoryRow]] = {}   # newest two per card
     for path in paths:
         source = f"history:{file_data_version(path)}"
         with open(path, newline="", encoding="utf-8") as handle:
@@ -79,12 +82,16 @@ def select_history(paths: Iterable[str | Path], start: datetime, days: float = D
                 if txn_time >= window_start:
                     in_window.append(item)
                 else:
-                    card = raw["cc_num"]
-                    if card not in last_before or txn_time >= last_before[card].txn_time:
-                        last_before[card] = item
-    cards_in_window = {item.row["cc_num"] for item in in_window}
-    # Thẻ đã có giao dịch trong cửa sổ thì time_since_last đo từ giao dịch đó.
-    older = [item for card, item in last_before.items() if card not in cards_in_window]
+                    kept = last_before.setdefault(raw["cc_num"], [])
+                    kept.append(item)
+                    kept.sort(key=lambda row: row.txn_time, reverse=True)
+                    del kept[PREVIOUS_NEEDED:]
+    in_window_count: dict[str, int] = {}
+    for item in in_window:
+        in_window_count[item.row["cc_num"]] = in_window_count.get(item.row["cc_num"], 0) + 1
+    # Một thẻ cần 2 giao dịch liền trước; phần thiếu lấy từ trước cửa sổ.
+    older = [row for card, kept in last_before.items()
+             for row in kept[:max(0, PREVIOUS_NEEDED - in_window_count.get(card, 0))]]
     rows = older + in_window
     rows.sort(key=lambda item: item.txn_time)
     return rows

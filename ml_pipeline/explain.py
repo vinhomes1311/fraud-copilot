@@ -26,6 +26,9 @@ from .calibration import sigmoid
 
 DEFAULT_TOP_K = 5
 
+PREVIOUS_FEATURES = {"prev_amt", "amt_to_prev_ratio", "time_since_prev2_sec",
+                     "prev_merchant_distance_km", "speed_from_prev_kmh"}
+
 FEATURE_LABELS = {
     "amt": "Transaction amount",
     "amt_to_avg_7d_ratio": "Amount vs. 7-day average",
@@ -38,6 +41,11 @@ FEATURE_LABELS = {
     "trans_count_24h": "Transactions in the previous 24 hours",
     "trans_count_7d": "Transactions in the previous 7 days",
     "time_since_last_trans_sec": "Time since previous transaction",
+    "prev_amt": "Previous transaction amount",
+    "amt_to_prev_ratio": "Amount vs. previous transaction",
+    "time_since_prev2_sec": "Time since the second-to-last transaction",
+    "prev_merchant_distance_km": "Distance from previous merchant",
+    "speed_from_prev_kmh": "Travel speed from previous merchant",
     "transaction_hour": "Transaction hour",
     "transaction_dayofweek": "Day of week",
     "is_weekend": "Weekend transaction",
@@ -142,6 +150,18 @@ def display_value(name: str, value: Any) -> str:
         return f"{int(number):,}"
     if name == "time_since_last_trans_sec":
         return "No previous transaction" if number < 0 else _duration(number)
+    if name in PREVIOUS_FEATURES and number < 0:
+        return "No previous transaction" if name != "time_since_prev2_sec" else "Fewer than two earlier transactions"
+    if name == "prev_amt":
+        return _amount(number)
+    if name == "amt_to_prev_ratio":
+        return f"{number:.1f}×"
+    if name == "time_since_prev2_sec":
+        return _duration(number)
+    if name == "prev_merchant_distance_km":
+        return f"{number:,.1f} km"
+    if name == "speed_from_prev_kmh":
+        return f"{number:,.0f} km/h"
     if name == "transaction_hour":
         return f"{int(number):02d}:00"
     if name == "transaction_dayofweek":
@@ -211,6 +231,21 @@ def describe_feature(name: str, features: dict[str, Any]) -> str:
         if number < 0:
             return "First transaction seen for this card"
         return f"Previous transaction on this card was {_duration(number)} earlier"
+    if name in PREVIOUS_FEATURES and number < 0:
+        if name == "time_since_prev2_sec":
+            return "Fewer than two earlier transactions on this card"
+        return "First transaction seen for this card"
+    if name == "prev_amt":
+        return f"The card's previous transaction was {_amount(number)}"
+    if name == "amt_to_prev_ratio":
+        previous = _number(features.get("prev_amt"))
+        return f"Amount is about {number:.1f}× the card's previous transaction ({_amount(previous)})"
+    if name == "time_since_prev2_sec":
+        return f"Two transactions on this card within the last {_duration(number)}"
+    if name == "prev_merchant_distance_km":
+        return f"This merchant is {number:,.1f} km from the merchant of the previous transaction"
+    if name == "speed_from_prev_kmh":
+        return f"Moving from the previous merchant would take about {number:,.0f} km/h"
     if name == "transaction_hour":
         hour = int(number)
         period = " (late night)" if hour >= 22 or hour < 4 else " (early morning)" if hour < 6 else ""

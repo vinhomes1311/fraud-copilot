@@ -38,6 +38,7 @@ DRIFT_FEATURES = (
     "city_pop",
     "customer_merchant_distance_km",
     "time_since_last_trans_sec",
+    "prev_amt",
     "trans_count_1h",
     "trans_count_24h",
     "trans_count_7d",

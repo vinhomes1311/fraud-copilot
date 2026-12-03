@@ -276,7 +276,8 @@ async def test_reset_demo_data_clears_only_simulator_records_and_restarts():
     assert result["open_cases_per_second"] == 0
     assert result["open_case_rate_history"] == []
     assert fake_redis.deleted == ["idem:txn:demo-transaction"]
-    assert len(database.connection.executed) == 7
+    assert len(database.connection.executed) == 8
+    assert database.connection.executed[-1] == demo.RENUMBER_CASES_SQL   # numbering restarts at #1
     assert all("audit_log" not in query for query in database.connection.executed)
     # Delayed labels of simulator transactions are removed with them.
     assert any("DELETE FROM ground_truth_labels" in query and "t.trace_id = t.txn_id" in query
@@ -400,11 +401,12 @@ async def test_web_replay_loads_card_history_before_its_first_transaction(tmp_pa
     database = FakeHistoryDatabase(loaded=False)
     previous, state.db = state.db, database
     try:
-        assert await demo.ensure_demo_history() == 2
+        assert await demo.ensure_demo_history() == 3
     finally:
         state.db = previous
-    # 7 days before 2020-06-21 12:14:25; card 111 already has a row in that window.
-    assert written == ["w2", "w1"]
+    # 7 days before 2020-06-21 12:14:25; card 111 has one row in that window, so its newest
+    # earlier row ("old") is added to give it two previous transactions.
+    assert written == ["old", "w2", "w1"]
     trace_id, window_start, start = database.checked[0]
     assert trace_id == "history-preload" and start.isoformat() == "2020-06-21T12:14:25+00:00"
     assert (start - window_start).days == 7

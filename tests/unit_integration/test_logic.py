@@ -17,7 +17,7 @@ GOOD = {
     "first": "A", "last": "B", "street": "x", "merchant": "m", "category": "c", "amt": 12.5,
     "lat": 10.0, "long": 20.0, "merch_lat": 10.1, "merch_long": 20.1, "is_fraud": 1,
 }
-CFG = ThresholdConfig(version=1, low_max=0.0072, high_min=0.30)
+CFG = ThresholdConfig(version=1, low_max=0.004, high_min=0.50)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -25,16 +25,16 @@ def test_routing_thresholds():
     """#sym:test_routing_thresholds
     Kiem tra: route theo nguong LOW/MEDIUM/HIGH cua model hien tai.
     @param Khong co tham so.
-    Dung khi: 0.0072 la MEDIUM, 0.30 la HIGH va cac moc bien dung.
+    Dung khi: 0.004 la MEDIUM, 0.50 la HIGH va cac moc bien dung.
     Sai khi: risk level sai tai moc bien.
     """
     assert route(0.0, CFG) == RiskLevel.LOW
     assert route(0.001, CFG) == RiskLevel.LOW
-    assert route(0.0071, CFG) == RiskLevel.LOW
-    assert route(0.0072, CFG) == RiskLevel.MEDIUM
+    assert route(0.0039, CFG) == RiskLevel.LOW
+    assert route(0.004, CFG) == RiskLevel.MEDIUM
     assert route(0.10, CFG) == RiskLevel.MEDIUM
-    assert route(0.2999, CFG) == RiskLevel.MEDIUM
-    assert route(0.30, CFG) == RiskLevel.HIGH
+    assert route(0.4999, CFG) == RiskLevel.MEDIUM
+    assert route(0.50, CFG) == RiskLevel.HIGH
     assert route(0.70, CFG) == RiskLevel.HIGH
     assert route(1.00, CFG) == RiskLevel.HIGH
 

@@ -633,51 +633,129 @@ function renderSimulatorChart() {
     if (!svg.contains(event.relatedTarget)) hideTooltip();
   });
 }
-function renderMlOperationsChart(metrics) {
-  const host = $("#dashboard-ml-operations-chart");
-  const latency = (metrics.latency_p95_ms || []).filter((point) => Number.isFinite(Number(point.timestamp)) && Number.isFinite(Number(point.value)));
-  const throughput = (metrics.throughput_rps || []).filter((point) => Number.isFinite(Number(point.timestamp)) && Number.isFinite(Number(point.value)));
-  if (!latency.length && !throughput.length) {
-    host.innerHTML = `<p class="chart-empty">No inference data in the last ${Number(metrics.window_minutes) || 60} minutes.</p>`;
-    return;
-  }
-
+const ML_CHART_SERIES = [
+  { key: "latency_p95_ms", id: "latency", title: "P95 inference latency", unit: "ms", digits: 0, color: "#d94f67" },
+  { key: "throughput_rps", id: "throughput", title: "Throughput", unit: "requests / sec", digits: 1, color: "#6474c9" },
+];
+function smoothPath(points, floorY = Infinity) {
+  return points.reduce((path, point, index) => {
+    if (index === 0) return `M${point.x.toFixed(1)},${point.y.toFixed(1)}`;
+    const previous = points[index - 1];
+    const beforePrevious = points[Math.max(0, index - 2)];
+    const next = points[Math.min(points.length - 1, index + 1)];
+    const c1x = previous.x + (point.x - beforePrevious.x) / 6;
+    const c1y = Math.min(floorY, previous.y + (point.y - beforePrevious.y) / 6);
+    const c2x = point.x - (next.x - previous.x) / 6;
+    const c2y = Math.min(floorY, point.y - (next.y - previous.y) / 6);
+    return `${path} C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${point.x.toFixed(1)},${point.y.toFixed(1)}`;
+  }, "");
+}
+// One series per chart, drawn like "Cases per Second": smooth line over a soft area, hover tooltip.
+function renderMlSeriesChart(host, series, rows, windowMinutes, stepSeconds) {
   const width = 760;
-  const height = 270;
-  const left = 58;
-  const right = 702;
-  const top = 24;
-  const bottom = 212;
+  const height = 190;
+  const left = 54;
+  const right = 720;
+  const top = 26;
+  const bottom = 152;
   const plotWidth = right - left;
   const plotHeight = bottom - top;
   const end = Date.now() / 1000;
-  const start = end - (Number(metrics.window_minutes) || 60) * 60;
-  const maxLatency = Math.max(1, ...latency.map((point) => Number(point.value)));
-  const maxThroughput = Math.max(1, ...throughput.map((point) => Number(point.value)));
-  const makePath = (points, maxValue) => points.map((point, index) => {
-    const x = left + Math.max(0, Math.min(1, (Number(point.timestamp) - start) / (end - start))) * plotWidth;
-    const y = bottom - Math.max(0, Math.min(1, Number(point.value) / maxValue)) * plotHeight;
-    return `${index ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  const grid = Array.from({ length: 5 }, (_, index) => {
-    const y = top + plotHeight * index / 4;
-    const latencyTick = (maxLatency * (4 - index) / 4).toLocaleString("vi-VN", { maximumFractionDigits: 1 });
-    const throughputTick = (maxThroughput * (4 - index) / 4).toLocaleString("vi-VN", { maximumFractionDigits: 1 });
-    return `<line class="chart-gridline" x1="${left}" y1="${y}" x2="${right}" y2="${y}"></line><text class="chart-axis-label" x="${left - 8}" y="${y + 3}" text-anchor="end">${latencyTick}</text><text class="chart-axis-label" x="${right + 8}" y="${y + 3}">${throughputTick}</text>`;
+  const start = end - windowMinutes * 60;
+  const format = (value) => Number(value).toLocaleString("en-US", { maximumFractionDigits: series.digits });
+  // Prometheus returns no latency point for a step where nothing was scored; plot those
+  // steps as 0 so the line stays continuous over the whole window.
+  const byStep = new Map(rows.map((point) => [Math.round(Number(point.timestamp) / stepSeconds), Number(point.value)]));
+  const anchor = rows.length ? Number(rows[0].timestamp) : end;
+  const first = anchor - Math.floor((anchor - start) / stepSeconds) * stepSeconds;
+  rows = [];
+  for (let timestamp = first; timestamp <= end + 1; timestamp += stepSeconds) {
+    rows.push({ timestamp, value: byStep.get(Math.round(timestamp / stepSeconds)) ?? 0 });
+  }
+  const maxValue = Math.max(series.digits ? 1 : 10, ...rows.map((point) => Number(point.value))) * 1.1;
+  const points = rows.map((point) => ({
+    x: left + Math.max(0, Math.min(1, (Number(point.timestamp) - start) / (end - start))) * plotWidth,
+    y: bottom - Math.max(0, Math.min(1, Number(point.value) / maxValue)) * plotHeight,
+    timestamp: Number(point.timestamp),
+    value: Number(point.value),
+  }));
+  const line = smoothPath(points, bottom);   // never dip below the 0 axis
+  const lines = [line];
+  const areas = [`${line} L${points[points.length - 1].x.toFixed(1)},${bottom} L${points[0].x.toFixed(1)},${bottom} Z`];
+  const grid = Array.from({ length: 4 }, (_, index) => {
+    const y = top + plotHeight * index / 3;
+    return `<line class="simulator-chart-gridline" x1="${left}" y1="${y}" x2="${right}" y2="${y}"></line><text class="simulator-chart-axis" x="${left - 8}" y="${y + 3}" text-anchor="end">${format(maxValue * (3 - index) / 3)}</text>`;
   }).join("");
   const timeLabels = Array.from({ length: 5 }, (_, index) => {
-    const x = left + plotWidth * index / 4;
-    const timestamp = new Date((start + (end - start) * index / 4) * 1000);
-    const label = index === 4 ? "Now" : timestamp.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
-    return `<text class="chart-axis-label" x="${x}" y="${bottom + 22}" text-anchor="middle">${label}</text>`;
+    const label = index === 4 ? "Now" : new Date((start + (end - start) * index / 4) * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
+    return `<text class="simulator-chart-axis" x="${left + plotWidth * index / 4}" y="${bottom + 20}" text-anchor="${index === 0 ? "start" : index === 4 ? "end" : "middle"}">${label}</text>`;
   }).join("");
-  host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="P95 inference latency and throughput over the last ${Number(metrics.window_minutes) || 60} minutes"><text class="chart-axis-title chart-latency" x="${left}" y="12">Latency (ms)</text><text class="chart-axis-title chart-throughput" x="${right}" y="12" text-anchor="end">Requests / sec</text>${grid}<path class="chart-line chart-latency" d="${latency.length ? makePath(latency, maxLatency) : ""}"></path><path class="chart-line chart-throughput" d="${throughput.length ? makePath(throughput, maxThroughput) : ""}"></path>${timeLabels}<g transform="translate(255 ${height - 8})"><circle class="chart-latency" r="4"></circle><text class="chart-legend" x="9" y="4">P95 inference latency</text><circle class="chart-throughput" cx="178" r="4"></circle><text class="chart-legend" x="187" y="4">Throughput</text></g></svg>`;
+  const targets = points.map((point, index) => `<circle class="simulator-chart-point" data-index="${index}" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="9" tabindex="0" role="button" aria-label="${format(point.value)} ${series.unit}"></circle><circle class="simulator-chart-active-point ml-chart-active-${series.id}" data-index="${index}" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="0"></circle>`).join("");
+  const id = `ml-${series.id}`;
+  host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="group" aria-label="${series.title} over the last ${windowMinutes} minutes"><defs><linearGradient id="${id}-line" x1="0" x2="1"><stop offset="0%" stop-color="${series.color}" stop-opacity=".55"></stop><stop offset="100%" stop-color="${series.color}"></stop></linearGradient><linearGradient id="${id}-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${series.color}" stop-opacity=".16"></stop><stop offset="100%" stop-color="${series.color}" stop-opacity="0"></stop></linearGradient></defs><text class="simulator-chart-axis-title" x="${left}" y="12">${series.title} · ${series.unit}</text>${grid}${areas.map((d) => `<path d="${d}" fill="url(#${id}-area)"></path>`).join("")}${lines.map((d) => `<path class="ml-chart-line" d="${d}" stroke="url(#${id}-line)"></path>`).join("")}${targets}${timeLabels}</svg><div class="simulator-chart-tooltip ml-chart-tooltip" role="tooltip" aria-live="polite"></div>`;
+  const svg = host.querySelector("svg");
+  const tooltip = host.querySelector(".ml-chart-tooltip");
+  const markers = svg.querySelectorAll(".simulator-chart-active-point");
+  const hide = () => {
+    tooltip.classList.remove("visible");
+    markers.forEach((marker) => marker.setAttribute("r", "0"));
+  };
+  const show = (index) => {
+    const point = points[index];
+    const time = new Date(point.timestamp * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
+    tooltip.innerHTML = `<div class="simulator-tooltip-details"><span class="simulator-tooltip-time">${time}</span><strong>${format(point.value)}<small>${series.unit}</small></strong></div>`;
+    tooltip.classList.add("visible");
+    markers.forEach((marker, markerIndex) => marker.setAttribute("r", markerIndex === index ? "4" : "0"));
+    const svgRect = svg.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    const x = svgRect.left - hostRect.left + host.scrollLeft + point.x * svgRect.width / width;
+    const y = point.y * svgRect.height / height;
+    const minLeft = host.scrollLeft + 8;
+    const maxLeft = Math.max(minLeft, host.scrollLeft + host.clientWidth - tooltip.offsetWidth - 8);
+    tooltip.style.left = `${Math.max(minLeft, Math.min(maxLeft, x - tooltip.offsetWidth / 2))}px`;
+    tooltip.style.top = `${Math.max(4, y > tooltip.offsetHeight + 18 ? y - tooltip.offsetHeight - 12 : y + 12)}px`;
+  };
+  svg.querySelectorAll(".simulator-chart-point").forEach((marker) => {
+    const index = Number(marker.dataset.index);
+    marker.addEventListener("pointerenter", () => show(index));
+    marker.addEventListener("pointerleave", hide);
+    marker.addEventListener("focus", () => show(index));
+    marker.addEventListener("click", () => show(index));
+  });
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("focusout", (event) => {
+    if (!svg.contains(event.relatedTarget)) hide();
+  });
+}
+function renderMlOperationsChart(metrics) {
+  const host = $("#dashboard-ml-operations-chart");
+  const windowMinutes = Number(metrics.window_minutes) || 60;
+  const valid = (point) => Number.isFinite(Number(point.timestamp)) && Number.isFinite(Number(point.value));
+  host.innerHTML = ML_CHART_SERIES.map((series) => `<div class="ml-series-chart" data-series="${series.id}"></div>`).join("");
+  ML_CHART_SERIES.forEach((series) => {
+    const step = Number(metrics.step_seconds) || Math.max(15, windowMinutes);
+    renderMlSeriesChart(host.querySelector(`[data-series="${series.id}"]`), series, (metrics[series.key] || []).filter(valid), windowMinutes, step);
+  });
+}
+function renderProcessingLatency(metrics) {
+  const p95 = Number(metrics.processing_p95_ms);
+  const scored = Number(metrics.processing_scored) || 0;
+  const hasValue = metrics.processing_p95_ms !== null && metrics.processing_p95_ms !== undefined && Number.isFinite(p95) && scored > 0;
+  const value = $("#ml-operations-p95");
+  value.textContent = hasValue ? `${p95.toLocaleString("en-US", { maximumFractionDigits: 0 })} ms` : "—";
+  value.classList.toggle("over-target", hasValue && p95 > 500);
+  $("#ml-operations-p95-subtitle").textContent = hasValue
+    ? `Core processing target: ≤ 500 ms · ${scored.toLocaleString("en-US")} scored transactions`
+    : "Core processing target: ≤ 500 ms · no scored transactions in the last 60 minutes";
 }
 async function loadMlOperations(force = false) {
   if (!force && Date.now() - state.monitoring.mlOperationsLoadedAt < MONITORING_REFRESH_MS) return;
   try {
     const metrics = await api("/cases/analytics/ml-operations?window_minutes=60");
-    if (state.view === "admin-monitoring") renderMlOperationsChart(metrics);
+    if (state.view === "admin-monitoring") {
+      renderProcessingLatency(metrics);
+      renderMlOperationsChart(metrics);
+    }
   } catch (error) {
     if (state.view === "admin-monitoring") {
       $("#dashboard-ml-operations-chart").innerHTML = `<p class="chart-empty">Unable to load model metrics: ${escapeHtml(error.message)}</p>`;
@@ -704,16 +782,17 @@ function driftPill(status) {
   const key = DRIFT_STATUS_LABELS[status] ? status : "insufficient_data";
   return `<span class="drift-pill drift-${key}">${DRIFT_STATUS_LABELS[key]}</span>`;
 }
-function renderDrift(report) {
+// prefix "dashboard" = admin System Monitoring, "overview" = Risk Lead overview.
+function renderDrift(report, prefix = "dashboard") {
   const formatter = new Intl.NumberFormat("en-US");
   const status = report.overall_status || "insufficient_data";
-  const badge = $("#dashboard-drift-status");
+  const badge = $(`#${prefix}-drift-status`);
   badge.className = `drift-status drift-${DRIFT_STATUS_LABELS[status] ? status : "insufficient_data"}`;
   badge.textContent = DRIFT_STATUS_LABELS[status] || DRIFT_STATUS_LABELS.insufficient_data;
   const scope = report.window || {};
   const minRows = Number(report.thresholds?.min_rows) || 200;
   if (!Number(scope.scored_rows)) {
-    $("#dashboard-drift").innerHTML = `<p class="dashboard-empty">No scored transactions yet. Drift is reported once at least ${formatter.format(minRows)} transactions are scored.</p>`;
+    $(`#${prefix}-drift`).innerHTML = `<p class="dashboard-empty">No scored transactions yet. Drift is reported once at least ${formatter.format(minRows)} transactions are scored.</p>`;
     return;
   }
   const score = report.score || {};
@@ -734,7 +813,7 @@ function renderDrift(report) {
       <strong title="Population Stability Index">${psi(item.psi)}</strong>${driftPill(item.status)}
     </article>`;
   }).join("");
-  $("#dashboard-drift").innerHTML = `
+  $(`#${prefix}-drift`).innerHTML = `
     <div class="drift-summary">
       <div><small>Score distribution (PSI)</small><strong>${psi(score.psi)}</strong>${driftPill(score.status)}</div>
       <div><small>Review rate · expected → live</small><strong>${driftPercent(review.expected_rate)} → ${driftPercent(review.actual_rate)}</strong><span>Medium + High share of scored traffic</span></div>
@@ -751,12 +830,14 @@ async function loadMonitoringPanel(name, render, errorLabel, force) {
   try {
     const report = await api(`/monitoring/${name}`);
     if (state.view === "admin-monitoring") render(report);
+    else if (state.view === "dashboard" && name === "drift") render(report, "overview");
   } catch (error) {
-    if (state.view === "admin-monitoring") {
-      const badge = $(`#dashboard-${name}-status`);
+    const prefix = state.view === "admin-monitoring" ? "dashboard" : state.view === "dashboard" && name === "drift" ? "overview" : null;
+    if (prefix) {
+      const badge = $(`#${prefix}-${name}-status`);
       badge.className = "drift-status drift-insufficient_data";
       badge.textContent = "Unavailable";
-      $(`#dashboard-${name}`).innerHTML = `<p class="dashboard-empty">${errorLabel}: ${escapeHtml(error.message)}</p>`;
+      $(`#${prefix}-${name}`).innerHTML = `<p class="dashboard-empty">${errorLabel}: ${escapeHtml(error.message)}</p>`;
     }
   } finally {
     panel.loadedAt = Date.now();
@@ -844,6 +925,7 @@ function renderDashboard(data) {
   navCount.textContent = formatter.format(reviewCount);
   navCount.classList.toggle("hidden", reviewCount === 0);
   renderDecisionBreakdown(data.decision_breakdown || []);
+  if (state.user?.role === "risk_lead") void loadDrift(!$("#overview-drift .drift-summary"));
 
   const cases = data.recent_cases || [];
   $("#dashboard-recent-cases").innerHTML = cases.length
@@ -1158,14 +1240,14 @@ function loadCurrentView() {
 const VIEW_ROLES = {
   dashboard: ["analyst", "risk_lead"],
   review: ["analyst", "risk_lead"],
-  analytics: ["risk_lead"],
+  analytics: ["analyst", "risk_lead"],
   classifications: ["analyst", "risk_lead"],
-  "manual-review": ["analyst"],
+  "manual-review": ["analyst", "risk_lead"],
   "fault-lab": ["admin"],
   "admin-monitoring": ["admin"],
   accounts: ["admin"],
   "login-history": ["admin"],
-  "audit-log": ["risk_lead", "admin"],
+  "audit-log": ["admin"],
 };
 function setView(view) {
   if (!VIEW_ROLES[view]?.includes(state.user?.role)) return;
@@ -1223,10 +1305,15 @@ function setView(view) {
   $("#classifications-content").classList.toggle("hidden", !classifications);
   $("#manual-review-content").classList.toggle("hidden", !manualReview);
   $("#fault-lab-content").classList.toggle("hidden", !faultLab);
-  $("#queue-title").textContent = analytics ? "High & Medium Risk Transactions" : "Case Review Queue";
-  $("#queue-description").textContent = analytics
-    ? "Transactions ranked by model-predicted fraud probability."
-    : "Cases across all risk levels, ordered by model confidence.";
+  const leadQueue = analytics && state.user?.role === "risk_lead";
+  $("#queue-title").textContent = leadQueue
+    ? "Escalated Cases"
+    : analytics ? "High & Medium Risk Transactions" : "Case Review Queue";
+  $("#queue-description").textContent = leadQueue
+    ? "Cases a risk analyst escalated, waiting for a Risk Lead decision."
+    : analytics
+      ? "Transactions ranked by model-predicted fraud probability."
+      : "Cases across all risk levels, ordered by model confidence.";
   animateCurrentView();
   loadCurrentView();
 }

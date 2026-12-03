@@ -36,6 +36,8 @@ from ..state import state
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 monitor_reader = require_roles(Role.ADMIN)
+# Data drift is also shown on the Risk Lead overview.
+drift_reader = require_roles(Role.ADMIN, Role.RISK_LEAD)
 log = logging.getLogger(__name__)
 
 DEFAULT_WINDOW = 5000
@@ -321,7 +323,7 @@ async def compute_report(window: int) -> dict[str, Any]:
 
 @router.get("/drift")
 async def get_drift(
-    _: User = Depends(monitor_reader),
+    _: User = Depends(drift_reader),
     window: int = Query(DEFAULT_WINDOW, ge=100, le=50000),
 ):
     try:

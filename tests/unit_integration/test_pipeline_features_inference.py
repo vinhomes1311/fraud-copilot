@@ -31,8 +31,14 @@ async def test_compute_features_temporal_aggregation():
         "avg_amt_7d": 45.0,
         "std_amt_7d": 12.5,
         "max_amt_7d": 120.0,
-        "last_txn_time": datetime(2026, 11, 10, 10, 0, 0, tzinfo=timezone.utc),
     })
+    # The card's two previous transactions, newest first.
+    mock_db.rfetch = AsyncMock(return_value=[
+        {"txn_time": datetime(2026, 11, 10, 10, 0, 0, tzinfo=timezone.utc), "amt": 49.0,
+         "merch_lat": 39.8000, "merch_long": -89.6000},
+        {"txn_time": datetime(2026, 11, 9, 12, 0, 0, tzinfo=timezone.utc), "amt": 20.0,
+         "merch_lat": 40.0, "merch_long": -89.0},
+    ])
 
     tx = TransactionValidated(
         trans_num="tx_test_feat",
@@ -73,6 +79,28 @@ async def test_compute_features_temporal_aggregation():
     assert feat["customer_age"] is not None
     assert feat["customer_merchant_distance_km"] > 0
     assert feat["is_weekend"] == 0.0  # 2026-11-10 is Tuesday
+    assert feat["prev_amt"] == 49.0
+    assert feat["amt_to_prev_ratio"] == 150.0 / 50.0
+    assert feat["time_since_prev2_sec"] == 24 * 3600.0
+    assert feat["prev_merchant_distance_km"] == 0.0           # same merchant location as before
+    assert feat["speed_from_prev_kmh"] == 0.0
+    assert "transaction_month" not in feat and "transaction_day" not in feat
+
+
+@pytest.mark.asyncio
+async def test_first_transaction_of_a_card_gets_minus_one_for_previous_features():
+    mock_db = AsyncMock()
+    mock_db.rfetchrow = AsyncMock(return_value={"n_1h": 0, "n_24h": 0, "n_7d": 0, "sum_amt_24h": 0,
+                                                "avg_amt_7d": 0, "std_amt_7d": 0, "max_amt_7d": 0})
+    mock_db.rfetch = AsyncMock(return_value=[])
+    tx = TransactionValidated(trans_num="t", cc_num="4111111111111111", amt=10,
+                              trans_date_trans_time=datetime(2026, 11, 10, 12, tzinfo=timezone.utc),
+                              merchant="m", category="grocery_pos", lat=10, long=20, merch_lat=10, merch_long=20)
+    feat = await compute_features(mock_db, tx, "acct")
+    assert feat["time_since_last_trans_sec"] == -1.0
+    for name in ("prev_amt", "amt_to_prev_ratio", "time_since_prev2_sec", "prev_merchant_distance_km",
+                 "speed_from_prev_kmh"):
+        assert feat[name] == -1.0, name
 
 
 def test_explanation_value_formatting():

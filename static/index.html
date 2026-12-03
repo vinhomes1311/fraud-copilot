@@ -62,7 +62,7 @@
             <button id="forgot-password" class="auth-link" type="button">Forgot password?</button>
             <div class="login-divider"><span>or</span></div>
             <button id="google-login" class="google-button" type="button"><span aria-hidden="true">G</span> Continue with Google</button>
-            <p id="login-hint" class="login-hint">Demo: analyst1 / analyst123 · lead1 / lead123</p>
+            <p id="login-hint" class="login-hint">Demo: analyst1 / analyst123 · lead1 / lead123 · admin / admin123</p>
           </section>
         </div>
         <footer class="login-footer"><span>FRAUD COPILOT</span><span>Risk operations workspace</span></footer>
@@ -79,13 +79,12 @@
         <div class="workspace-label">WORKSPACE</div>
         <nav>
           <button id="dashboard-nav" class="nav-item active" data-roles="analyst,risk_lead" title="Risk Overview"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><rect x="14" y="14" width="6" height="6" rx="1" /></svg> Risk Overview</button>
-          <button id="analytics-nav" class="nav-item" data-roles="risk_lead" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
+          <button id="analytics-nav" class="nav-item" data-roles="analyst,risk_lead" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
           <button id="review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="classifications-nav" class="nav-item" data-roles="analyst,risk_lead" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
-          <button id="manual-review-nav" class="nav-item" data-roles="analyst" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
-          <button id="audit-log-nav" class="nav-item" data-roles="risk_lead,admin" title="Audit Log">Audit Log</button>
+          <button id="manual-review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
+          <button id="audit-log-nav" class="nav-item" data-roles="admin" title="Audit Log">Audit Log</button>
           <button id="admin-monitoring-nav" class="nav-item" data-roles="admin" title="System Monitoring">System Monitoring</button>
-          <a id="grafana-nav" class="nav-item" data-roles="admin" href="http://localhost:3000" target="_blank" rel="noopener noreferrer" title="Grafana Monitoring">Grafana Dashboard</a>
           <button id="accounts-nav" class="nav-item" data-roles="admin" title="Account Management">Accounts</button>
           <button id="login-history-nav" class="nav-item" data-roles="admin" title="Login History">Login History</button>
           <button id="fault-lab-nav" class="nav-item hidden" data-roles="admin" title="Fault Injection">Fault Injection</button>
@@ -116,6 +115,10 @@
                 <div class="dashboard-panel-heading"><div><h4>Analyst Decisions by Risk Level</h4><p>Decision outcomes grouped by model-predicted risk level.</p></div></div>
                 <div id="dashboard-decision-breakdown" class="decision-breakdown-grid dashboard-decision-breakdown" aria-live="polite"><p class="dashboard-empty">Loading decision data...</p></div>
               </article>
+              <article class="dashboard-panel dashboard-drift-panel overview-drift-panel" data-roles="risk_lead">
+                <div class="dashboard-panel-heading"><div><h4>Data &amp; Score Drift</h4><p>Population Stability Index against the model validation baseline · refreshes every minute.</p></div><span id="overview-drift-status" class="drift-status drift-insufficient_data">—</span></div>
+                <div id="overview-drift" class="drift-body" aria-live="polite"><p class="dashboard-empty">Loading drift data...</p></div>
+              </article>
               <article class="dashboard-panel dashboard-cases-panel">
                 <div class="dashboard-panel-heading"><div><h4>Flagged Transactions</h4><p>Cases awaiting review, ordered by fraud probability.</p></div><button id="dashboard-view-all" class="text-button">View queue →</button></div>
                 <div id="dashboard-recent-cases" class="dashboard-recent-cases" aria-live="polite"></div>
@@ -123,7 +126,7 @@
             </div>
           </section>
           <section id="admin-monitoring-content" class="hidden">
-            <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div><a class="secondary-button" href="http://localhost:3000" target="_blank" rel="noopener noreferrer">Open Grafana dashboard ↗</a></div>
+            <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div></div>
             <div class="dashboard-grid">
               <article class="dashboard-panel dashboard-service-health-panel">
                 <div class="dashboard-panel-heading">
@@ -142,6 +145,7 @@
               </article>
               <article class="dashboard-panel dashboard-ml-operations-panel">
                 <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 60 minutes.</p></div><span class="chart-live-indicator">Prometheus</span></div>
+                <div class="ml-operations-kpi"><div class="dashboard-kpi-icon green"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg></div><div><small>P95 Latency · 60 min</small><strong id="ml-operations-p95">—</strong><span id="ml-operations-p95-subtitle">Core processing target: ≤ 500 ms</span></div></div>
                 <div id="dashboard-ml-operations-chart" class="ml-operations-chart" aria-live="polite"><p class="chart-empty">Loading model metrics...</p></div>
               </article>
               <article class="dashboard-panel dashboard-drift-panel">

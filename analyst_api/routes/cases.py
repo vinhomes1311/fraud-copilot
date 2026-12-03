@@ -55,21 +55,32 @@ OUTCOME_ACTIONS = tuple(f"OUTCOME_{outcome.value}" for outcome in CaseOutcome)
 
 async def _case_summary() -> dict:
     row = await state.db.rfetchrow(
-        """SELECT count(*) FILTER (
-                     WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
-                 ) AS open_count,
-                 count(*) FILTER (
-                     WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
-                       AND c.risk_level = 'HIGH'
-                 ) AS high_count,
-                 count(*) FILTER (
-                     WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
-                       AND c.risk_level = 'MEDIUM'
-                 ) AS medium_count,
-                 coalesce(avg(s.calibrated_prob) FILTER (WHERE s.status = 'SCORED'), 0) AS average_probability,
-                 coalesce(avg(s.latency_ms) FILTER (WHERE s.status = 'SCORED'), 0) AS scoring_latency_ms
-          FROM cases c
-          JOIN scoring_results s ON s.txn_id = c.txn_id"""
+        # Counts read only the narrow cases table; the averages use the covering index
+        # idx_scoring_summary. Every case has a scoring_results row and every scored
+        # transaction gets a case, so this matches the former cases-scoring join without
+        # reading the JSON columns of ~200k rows on each queue refresh.
+        """SELECT c.open_count, c.high_count, c.medium_count,
+                 coalesce(s.average_probability, 0) AS average_probability,
+                 coalesce(s.scoring_latency_ms, 0) AS scoring_latency_ms
+          FROM (
+              SELECT count(*) FILTER (
+                         WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
+                     ) AS open_count,
+                     count(*) FILTER (
+                         WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
+                           AND c.risk_level = 'HIGH'
+                     ) AS high_count,
+                     count(*) FILTER (
+                         WHERE c.status NOT IN ('CLOSED', 'DISMISSED', 'CONFIRMED_FRAUD', 'CONFIRMED_SIMULATED')
+                           AND c.risk_level = 'MEDIUM'
+                     ) AS medium_count
+              FROM cases c
+          ) c
+          CROSS JOIN (
+              SELECT avg(calibrated_prob) AS average_probability, avg(latency_ms) AS scoring_latency_ms
+              FROM scoring_results
+              WHERE status = 'SCORED'
+          ) s"""
     )
     return dict(row)
 
@@ -180,6 +191,15 @@ _CASE_PAGE_FILTERS = """
     AND ($9::text IS NULL OR ($9 = 'NONE' AND b.case_id IS NULL) OR b.status = $9)
 """
 
+# A fixed ORDER BY per sort (not CASE WHEN $n ...) lets newest/oldest pages walk
+# idx_cases_created and stop after LIMIT rows instead of sorting every case.
+_CASE_PAGE_ORDER: dict[str, str] = {
+    "newest": "c.created_at DESC, c.case_id DESC",
+    "oldest": "c.created_at ASC, c.case_id ASC",
+    "highest_score": "s.calibrated_prob DESC NULLS LAST, c.created_at DESC, c.case_id DESC",
+    "lowest_score": "s.calibrated_prob ASC NULLS LAST, c.created_at DESC, c.case_id DESC",
+}
+
 _UNREVIEWED_CASES_ONLY = """
     AND NOT EXISTS (
         SELECT 1
@@ -198,9 +218,16 @@ async def _read_case_page(
     risk_level, status, stream, merchant_type, score_band,
     received_from, received_before, evidence_status, sort, limit, offset, *,
     unreviewed_only: bool = False,
+    escalated_only: bool = False,
 ):
     # These SQL fragments are fixed here. Request values remain bound parameters.
-    if unreviewed_only:
+    if escalated_only:
+        # Risk Lead queue: cases a risk analyst escalated, at any risk level, still
+        # waiting for the lead's decision.
+        columns = "c.created_at, s.calibrated_prob, s.model_version"
+        risk_filter = "($1::text IS NULL OR c.risk_level = $1)"
+        decision_filter = "AND c.status = 'ESCALATED'"
+    elif unreviewed_only:
         columns = "c.created_at, s.calibrated_prob, s.model_version"
         risk_filter = """(($1::text IS NULL AND c.risk_level IN ('HIGH', 'MEDIUM'))
                         OR ($1::text IS NOT NULL AND c.risk_level = $1))"""
@@ -215,24 +242,28 @@ async def _read_case_page(
             received_from, received_before, evidence_status)
     criteria = f"{_CASE_PAGE_JOINS} WHERE {risk_filter} {_CASE_PAGE_FILTERS} {decision_filter}"
     rows = await state.db.rfetch(
-        f"""WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           )
-           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status,
+        f"""SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status,
                   {columns}, b.status AS brief_status
-           FROM numbered_cases c
+           FROM cases c
            {criteria}
-           ORDER BY CASE WHEN $10 = 'newest' THEN c.created_at END DESC,
-                    CASE WHEN $10 = 'oldest' THEN c.created_at END ASC,
-                    CASE WHEN $10 = 'highest_score' THEN s.calibrated_prob END DESC NULLS LAST,
-                    CASE WHEN $10 = 'lowest_score' THEN s.calibrated_prob END ASC NULLS LAST,
-                    c.created_at DESC, c.case_id DESC
-           LIMIT $11 OFFSET $12""",
-        *args, sort, limit, offset,
+           ORDER BY {_CASE_PAGE_ORDER[sort]}
+           LIMIT $10 OFFSET $11""",
+        *args, limit, offset,
     )
-    total = await state.db.rfetchval(f"SELECT count(*) FROM cases c {criteria}", *args)
+    if stream is None and merchant_type is None and score_band is None and evidence_status is None:
+        # No filter needs scoring_results, transactions or case_briefs, and every case has
+        # its transaction (FK) and scoring row, so count the cases table alone.
+        total = await state.db.rfetchval(
+            f"""SELECT count(*) FROM cases c
+                WHERE {risk_filter}
+                  AND ($2::text IS NULL OR c.status = $2)
+                  AND ($3::timestamptz IS NULL OR c.created_at >= $3::timestamptz)
+                  AND ($4::timestamptz IS NULL OR c.created_at < $4::timestamptz)
+                  {decision_filter}""",
+            risk_level, status, received_from, received_before,
+        )
+    else:
+        total = await state.db.rfetchval(f"SELECT count(*) FROM cases c {criteria}", *args)
     return rows, total
 
 
@@ -270,7 +301,7 @@ async def list_cases(
 
 @router.get("/analytics/transactions")
 async def list_analytics_transactions(
-    user: User = Depends(risk_lead_only),
+    user: User = Depends(any_reviewer),
     risk_level: RiskLevel | None = None,
     status: CaseStatus | None = None,
     stream: ScoringStream | None = None,
@@ -286,7 +317,10 @@ async def list_analytics_transactions(
     rows, total = await _read_case_page(
         risk_level, status, stream, merchant_type, score_band,
         received_from, received_before, evidence_status, sort, limit, offset,
-        unreviewed_only=True,
+        # Analysts work every High/Medium case nobody has decided yet; the Risk Lead
+        # only sees what analysts escalated.
+        unreviewed_only=user.role == Role.ANALYST,
+        escalated_only=user.role == Role.RISK_LEAD,
     )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
@@ -409,17 +443,19 @@ async def get_ml_operations(
     try:
         async with httpx.AsyncClient(base_url=settings.prometheus_url, timeout=5) as client:
             latency, throughput = await asyncio.gather(
+                # Model inference runs inside scoring-worker (stage "inference"); the
+                # optional model-service profile is not scraped by Prometheus.
                 _query_prometheus_range(
                     client,
                     "histogram_quantile(0.95, sum by (le) "
-                    "(rate(fraud_inference_seconds_bucket[5m]))) * 1000",
+                    "(rate(fraud_stage_seconds_bucket{stage=\"inference\"}[5m]))) * 1000",
                     start,
                     end,
                     step,
                 ),
                 _query_prometheus_range(
                     client,
-                    "sum(rate(fraud_inference_requests_total[5m]))",
+                    "sum(rate(fraud_stage_seconds_count{stage=\"inference\"}[5m]))",
                     start,
                     end,
                     step,
@@ -429,10 +465,24 @@ async def get_ml_operations(
         log.exception("prometheus_unavailable")
         raise HTTPException(status_code=503, detail="ML metrics are unavailable") from exc
 
+    # End-to-end scoring latency recorded per transaction (validate -> features -> model ->
+    # case written), the figure checked against the 500 ms core-processing target.
+    processing = await state.db.rfetchrow(
+        """SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95_ms,
+                  count(*) AS scored
+           FROM scoring_results
+           WHERE status = 'SCORED' AND latency_ms IS NOT NULL
+             AND scored_at >= now() - make_interval(mins => $1)""",
+        window_minutes,
+    )
+    p95 = processing["p95_ms"] if processing else None
     return {
         "window_minutes": window_minutes,
+        "step_seconds": step,
         "latency_p95_ms": latency,
         "throughput_rps": throughput,
+        "processing_p95_ms": float(p95) if p95 is not None else None,
+        "processing_scored": int(processing["scored"]) if processing else 0,
     }
 
 
@@ -458,11 +508,7 @@ async def list_classifications(
         "CONFIRMED_FRAUD", "DISMISSED", "INSUFFICIENT_EVIDENCE"
     } else decision
     rows = await state.db.rfetch(
-        """WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           ), latest_actions AS (
+        """WITH latest_actions AS (
                SELECT DISTINCT ON (ca.case_id)
                       ca.case_id, ca.action, ca.actor, ca.role, ca.note, ca.created_at
                FROM case_actions ca
@@ -481,7 +527,7 @@ async def list_classifications(
                   t.payload_masked->>'amt' AS amount,
                   t.payload_masked->>'city' AS city,
                   t.payload_masked->>'state' AS region
-           FROM numbered_cases c
+           FROM cases c
            JOIN latest_actions latest ON latest.case_id = c.case_id
            JOIN transactions t ON t.txn_id = c.txn_id
            JOIN scoring_results s ON s.txn_id = c.txn_id
@@ -545,7 +591,7 @@ async def list_classifications(
 
 @router.get("/manual-review/queue")
 async def list_manual_review_queue(
-    user: User = Depends(analyst_only),
+    user: User = Depends(any_reviewer),
     limit: int = Query(50, ge=1, le=50),
     offset: int = Query(0, ge=0),
 ):
@@ -571,12 +617,7 @@ async def list_manual_review_queue(
 @router.get("/{case_id}")
 async def get_case(case_id: int, user: User = Depends(any_reviewer)):
     row = await state.db.rfetchrow(
-        f"""WITH numbered_cases AS (
-               SELECT c.*,
-                      row_number() OVER (ORDER BY c.created_at, c.case_id) AS run_number
-               FROM cases c
-           )
-           SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status,
+        f"""SELECT c.case_id, c.run_number, c.txn_id, c.risk_level, c.status,
                   c.assigned_to, c.created_at, c.updated_at,
                   t.payload_masked AS transaction, t.data_version, t.trace_id,
                   s.status AS scoring_status, s.validation_errors,
@@ -587,7 +628,7 @@ async def get_case(case_id: int, user: User = Depends(any_reviewer)):
                   current_brief.version AS brief_feedback_version,
                   CASE WHEN f.reviewer IS NOT NULL
                        THEN jsonb_build_object('useful', f.useful, 'note', f.note) END AS brief_feedback
-           FROM numbered_cases c
+           FROM cases c
            JOIN transactions t ON t.txn_id = c.txn_id
            JOIN scoring_results s ON s.txn_id = c.txn_id
            LEFT JOIN case_briefs b ON b.case_id = c.case_id

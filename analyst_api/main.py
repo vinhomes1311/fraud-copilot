@@ -34,6 +34,7 @@ from .auth import hash_password
 
 BRIEF_FEEDBACK_MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/006_brief_feedback.sql"
 ACCOUNT_MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/007_account_login_history.sql"
+CASE_RUN_NUMBER_MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/009_case_run_number.sql"
 
 
 @asynccontextmanager
@@ -90,6 +91,7 @@ async def lifespan(app: FastAPI):
         await state.db.wexec(statement)
     await state.db.wexec(BRIEF_FEEDBACK_MIGRATION.read_text(encoding="utf-8"))
     await state.db.wexec(ACCOUNT_MIGRATION.read_text(encoding="utf-8"))
+    await state.db.wexec(CASE_RUN_NUMBER_MIGRATION.read_text(encoding="utf-8"))
 
     state.ml_queue = ReliableQueue(state.redis, QUEUE_ML_JOBS)
     state.llm_queue = ReliableQueue(state.redis, QUEUE_LLM_JOBS)

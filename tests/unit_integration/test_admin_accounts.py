@@ -149,7 +149,8 @@ async def test_role_dependencies_keep_account_admin_and_audit_access_separate():
     assert denied.value.status_code == 403
 
     lead = User("lead", Role.RISK_LEAD)
-    assert await admin.audit_reader(lead) == lead
+    with pytest.raises(HTTPException):
+        await admin.audit_reader(lead)            # audit log is admin-only
     with pytest.raises(HTTPException) as lead_cannot_manage_accounts:
         await admin.admin_only(lead)
     assert lead_cannot_manage_accounts.value.status_code == 403
@@ -163,4 +164,6 @@ async def test_role_dependencies_keep_account_admin_and_audit_access_separate():
     with pytest.raises(HTTPException):
         await demo.demo_user(lead)
     assert await cases.risk_lead_only(lead) == lead
-    assert await admin.audit_reader(lead) == lead
+    assert await monitoring.drift_reader(lead) == lead   # drift panel on the lead overview
+    with pytest.raises(HTTPException):
+        await monitoring.drift_reader(User("analyst", Role.ANALYST))

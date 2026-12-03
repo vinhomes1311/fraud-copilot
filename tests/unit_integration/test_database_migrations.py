@@ -40,7 +40,7 @@ async def test_migration_chain_is_ordered_and_idempotent():
         await admin.execute("DROP TABLE IF EXISTS brief_feedback")
 
         migrations = sorted((ROOT / "db/migrations").glob("*.sql"))
-        assert [p.name[:3] for p in migrations] == ["001", "002", "003", "004", "005", "006", "007"]
+        assert [p.name[:3] for p in migrations] == ["001", "002", "003", "004", "005", "006", "007", "008", "009"]
         for path in migrations:
             await admin.execute(path.read_text(encoding="utf-8"))
         for path in migrations:
@@ -62,12 +62,13 @@ async def test_migration_chain_is_ordered_and_idempotent():
         assert "brief_feedback.note" in columns
         assert "login_history.username" in columns
         assert "login_history.success" in columns
+        assert "cases.run_number" in columns
 
         threshold = await admin.fetchrow(
             "SELECT low_max, high_min FROM threshold_configs WHERE active"
         )
-        assert float(threshold["low_max"]) == pytest.approx(0.0072)
-        assert float(threshold["high_min"]) == pytest.approx(0.3000)
+        assert float(threshold["low_max"]) == pytest.approx(0.0040)
+        assert float(threshold["high_min"]) == pytest.approx(0.5000)
     finally:
         await admin.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         await admin.close()

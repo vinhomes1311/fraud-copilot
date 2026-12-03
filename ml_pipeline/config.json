@@ -16,12 +16,13 @@
     "n_estimators": 1000,
     "max_depth": 6,
     "learning_rate": 0.1,
-    "subsample": 0.8,
-    "colsample_bytree": 0.8,
+    "subsample": 1.0,
+    "colsample_bytree": 1.0,
     "min_child_weight": 1,
     "reg_lambda": 1.0,
     "early_stopping_rounds": 100,
-    "device": "cpu"
+    "device": "cpu",
+    "n_jobs": 8
   },
   "evaluation": {
     "threshold_min": 0.05,

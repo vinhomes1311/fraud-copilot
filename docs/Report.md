@@ -101,35 +101,36 @@ flowchart LR
 - **Chia dữ liệu chống rò rỉ tương lai (Chronological Split):**
   - `fraudTrain.csv` được sắp xếp theo thời gian và tách thành tập `train` (85% cũ nhất) và tập `validation` (15% gần nhất — `split.validation_ratio = 0.15`, theo cấu hình và [README.md](Path: fraud-copilot/README.md#L179)).
   - `fraudTest.csv` được giữ nguyên làm tập kiểm thử độc lập (`hold-out test`), chỉ kế thừa lịch sử thẻ quá khứ mà không làm rò rỉ thông tin tương lai.
-- **Tập 21 đặc trưng đầu vào (`feature_columns` trong [fraud_xgboost.json](Path: fraud-copilot/data/models/fraud_xgboost.json#L51-L73)):**
-  - *Đặc trưng giao dịch:* `merchant`, `category`, `amt`, `city_pop`, `transaction_hour`, `transaction_dayofweek`, `transaction_month`, `transaction_day`, `is_weekend`, `customer_age`, `customer_merchant_distance_km`.
+- **Tập 24 đặc trưng đầu vào (`feature_columns` trong [fraud_xgboost.json](Path: fraud-copilot/data/models/fraud_xgboost.json#L51-L73)):**
+  - *Đặc trưng giao dịch:* `merchant`, `category`, `amt`, `city_pop`, `transaction_hour`, `transaction_dayofweek`, `is_weekend`, `customer_age`, `customer_merchant_distance_km`. Tháng và ngày trong tháng đã bị bỏ vì model học thuộc lịch của giai đoạn train.
   - *Đặc trưng lịch sử trượt (chỉ tính trên các giao dịch trước thời điểm giao dịch hiện tại):* `time_since_last_trans_sec`, `trans_count_1h`, `trans_count_24h`, `trans_count_7d`, `sum_amt_24h`, `avg_amt_7d`, `std_amt_7d`, `max_amt_7d`, `amt_to_avg_7d_ratio`, `amt_to_max_7d_ratio`.
+  - *Giao dịch liền trước của thẻ:* `prev_amt`, `amt_to_prev_ratio`, `time_since_prev2_sec`, `prev_merchant_distance_km`, `speed_from_prev_kmh` (thử nghiệm chọn bộ feature: [docs/evaluation/README.md](evaluation/README.md#6-thử-nghiệm-cải-thiện-model)).
 - **Huấn luyện & Hiệu chỉnh xác suất:**
-  - Mô hình **XGBoost** (`n_estimators = 1000`, `max_depth = 6`, `learning_rate = 0.1`, `early_stopping_rounds = 100`, dừng tốt nhất tại vòng `best_iteration = 618`).
-  - Hiệu chỉnh xác suất bằng **Platt scaling** trên log-odds (`slope = 0.7734`, `intercept = -1.0833`) giúp đường cong xác suất trơn mượt, phản ánh đúng xác suất hậu nghiệm phục vụ phân tầng ngưỡng (`Brier score = 0.000362` trên tập test).
+  - Mô hình **XGBoost** (`n_estimators = 1000`, `max_depth = 6`, `learning_rate = 0.1`, `subsample = colsample_bytree = 1.0`, `early_stopping_rounds = 100`, dừng tốt nhất tại vòng `best_iteration = 995`).
+  - Hiệu chỉnh xác suất bằng **Platt scaling** trên log-odds (`slope = 0.6531`, `intercept = -1.1116`) giúp đường cong xác suất trơn mượt, phản ánh đúng xác suất hậu nghiệm phục vụ phân tầng ngưỡng (`Brier score = 0.000291` trên tập test).
 
 ### 4.2. Kết quả đánh giá trên tập Test (Offline)
-Theo metadata của artifact `xgb-20261121163243` tại [fraud_xgboost.json](Path: fraud-copilot/data/models/fraud_xgboost.json#L21-L37) (ngưỡng phân loại `threshold = 0.3`):
+Theo metadata của artifact `xgb-20261203101721` tại [fraud_xgboost.json](Path: fraud-copilot/data/models/fraud_xgboost.json#L21-L37) (ngưỡng phân loại `threshold = 0.5`):
 
 | Chỉ số đánh giá | Giá trị trên Test | Ghi chú |
 |---|---:|---|
-| **PR-AUC** | **97,66%** (`0.97659`) | Chỉ số trọng tâm cho dữ liệu mất cân bằng nặng |
-| **ROC-AUC** | **99,91%** (`0.99907`) | Khả năng phân tách hai lớp |
-| **Precision** | **93,81%** (`0.93811`) | Tỷ lệ cảnh báo đúng trong số các ca dự đoán gian lận |
-| **Recall** | **93,99%** (`0.93986`) | Tỷ lệ phát hiện được trong tổng số ca gian lận thật |
-| **F1-Score** | **93,90%** (`0.93898`) | Trung bình điều hòa Precision & Recall |
-| **Confusion Matrix** | `TP: 2.016 \| FP: 133 \| FN: 129 \| TN: 553.441` | Tổng `555.719` giao dịch test |
-| **Recall@Top 1%** | **98,97%** (`2.123 / 2.145` ca) | Trong top `5.558` giao dịch rủi ro cao nhất |
-| **Precision@Top 1%** | **38,20%** | Độ chính xác trong nhóm Top 1% ưu tiên |
+| **PR-AUC** | **98,27%** (`0.98272`) | Chỉ số trọng tâm cho dữ liệu mất cân bằng nặng |
+| **ROC-AUC** | **99,92%** (`0.99921`) | Khả năng phân tách hai lớp |
+| **Precision** | **97,75%** (`0.97751`) | Tỷ lệ cảnh báo đúng trong số các ca dự đoán gian lận |
+| **Recall** | **93,19%** (`0.93193`) | Tỷ lệ phát hiện được trong tổng số ca gian lận thật |
+| **F1-Score** | **95,42%** (`0.95418`) | Trung bình điều hòa Precision & Recall |
+| **Confusion Matrix** | `TP: 1.999 \| FP: 46 \| FN: 146 \| TN: 553.528` | Tổng `555.719` giao dịch test |
+| **Recall@Top 1%** | **99,11%** (`2.126 / 2.145` ca) | Trong top `5.558` giao dịch rủi ro cao nhất |
+| **Precision@Top 1%** | **38,25%** | Độ chính xác trong nhóm Top 1% ưu tiên |
 
 ### 4.3. Chính sách phân luồng Triage
 Các ngưỡng được lưu khởi tạo trong bảng `threshold_configs` ([db/init.sql](Path: fraud-copilot/db/init.sql#L36-L38)) khớp với `recommended_triage` của artifact, và Admin có thể cập nhật động qua giao diện mà không cần train lại model:
 
 | Nhóm rủi ro | Điều kiện xác suất ($p$) | Hành động hệ thống |
 |---|---|---|
-| **LOW** | $p < 0,0072$ | Lưu `scoring_results` và `cases`; không tự tạo brief (cho phép tạo thủ công nếu cần). |
-| **MEDIUM** | $0,0072 \le p < 0,30$ | Tự động đẩy job tạo brief với độ ưu tiên thường (`priority = 1`). |
-| **HIGH** | $p \ge 0,30$ | Tự động đẩy job tạo brief với độ ưu tiên cao nhất (`priority = 0`), hiển thị lên đầu hàng đợi review. |
+| **LOW** | $p < 0,004$ | Lưu `scoring_results` và `cases`; không tự tạo brief (cho phép tạo thủ công nếu cần). |
+| **MEDIUM** | $0,004 \le p < 0,50$ | Tự động đẩy job tạo brief với độ ưu tiên thường (`priority = 1`). |
+| **HIGH** | $p \ge 0,50$ | Tự động đẩy job tạo brief với độ ưu tiên cao nhất (`priority = 0`), hiển thị lên đầu hàng đợi review. |
 
 ---
 
@@ -265,11 +266,11 @@ Nhằm đảm bảo tính trung thực khoa học trong báo cáo nghiệm thu (
 
 | Nhóm đánh giá | Trạng thái & Số liệu cụ thể |
 |---|---|
-| **Đã có bằng chứng thực nghiệm** | • **Mô hình ML (XGBoost `xgb-20261121163243`):** PR-AUC **97,66%**, F1 **93,90%**, Recall@Top 1% **98,97%** trên 555.719 giao dịch test offline.<br>• **Benchmark LLM (36 ca × 3 mô hình):** Claude Haiku v29 đạt checklist **36/36 (100%)**, latency trung bình **1,94 s**.<br>• **Kiến trúc & Kiểm thử phần mềm:** Toàn bộ pipeline 3 tiến trình, hàng đợi Redis ReliableQueue, DB schema, PII masking, RBAC, Drift monitor (PSI) và bộ pytest tích hợp đã được triển khai hoàn chỉnh trong mã nguồn. |
+| **Đã có bằng chứng thực nghiệm** | • **Mô hình ML (XGBoost `xgb-20261203101721`):** PR-AUC **98,27%**, F1 **95,42%**, Recall@Top 1% **99,11%** trên 555.719 giao dịch test offline.<br>• **Benchmark LLM (36 ca × 3 mô hình):** Claude Haiku v29 đạt checklist **36/36 (100%)**, latency trung bình **1,94 s**.<br>• **Kiến trúc & Kiểm thử phần mềm:** Toàn bộ pipeline 3 tiến trình, hàng đợi Redis ReliableQueue, DB schema, PII masking, RBAC, Drift monitor (PSI) và bộ pytest tích hợp đã được triển khai hoàn chỉnh trong mã nguồn. |
 | **Mục tiêu thiết kế (chưa xác nhận benchmark toàn tải tại máy demo)** | • Độ trễ Hot Path $p95 \le 500\text{ ms}$ khi chạy tải đồng thời.<br>• Ngưỡng chịu tải mục tiêu: Replay `10 TPS`, Load test `50 TPS`, Stress test `100 TPS`. |
 | **Hạng mục cần kiểm chứng thêm** | • Đo p95 latency end-to-end (Ingress $\rightarrow$ DB) trên phần cứng triển khai thực tế.<br>• Thống kê tỷ lệ rơi vào fallback rule-based trong điều kiện nghẽn API/local.<br>• Đánh giá thời gian xử lý trung bình của chuyên viên khi có/không có Copilot Brief. |
 
 ### 10.2. Hướng mở rộng tương lai
 1. **Chuyển đổi tầng lưu trữ & đọc/ghi thật:** Tách Read Replica PostgreSQL vật lý cho `pgbouncer-read` thay vì trỏ chung về Primary như cấu hình demo hiện tại.
-2. **Nâng cấp hệ thống giám sát & cảnh báo:** Tích hợp trực tiếp Grafana dashboard và webhook Slack/Alertmanager cho các ngưỡng PSI Drift, Unscored Rate và p95 Latency trong [prometheus/alerts.yml](Path: fraud-copilot/prometheus/alerts.yml).
+2. **Nâng cấp hệ thống giám sát & cảnh báo:** Tích hợp webhook Slack/Alertmanager cho các ngưỡng PSI Drift, Unscored Rate và p95 Latency trong [prometheus/alerts.yml](Path: fraud-copilot/prometheus/alerts.yml).
 3. **Tối ưu hóa mô hình ngôn ngữ nội bộ (nếu triển khai On-premise):** Áp dụng few-shot prompting hoặc fine-tune LoRA nhẹ trên tập dữ liệu tổng hợp nhằm giúp các mô hình nhỏ (3B–4B) tuân thủ 100% định dạng placeholder `{{EV-*}}` và ràng buộc grounding như Cloud API.
