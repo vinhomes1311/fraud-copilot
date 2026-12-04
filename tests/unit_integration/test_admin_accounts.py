@@ -167,3 +167,17 @@ async def test_role_dependencies_keep_account_admin_and_audit_access_separate():
     assert await monitoring.drift_reader(lead) == lead   # drift panel on the lead overview
     with pytest.raises(HTTPException):
         await monitoring.drift_reader(User("analyst", Role.ANALYST))
+
+
+@pytest.mark.asyncio
+async def test_admin_can_read_fault_lab_results_but_not_reviewer_screens():
+    from unittest.mock import patch
+    from analyst_api.auth import simulator_or_reviewer
+
+    admin_user = User("admin", Role.ADMIN)
+    # Fault Lab polls the scoring result after injecting a transaction.
+    with patch("analyst_api.auth.current_user", return_value=admin_user):
+        assert await simulator_or_reviewer(x_api_key=None, creds=object()) == admin_user
+    # The analyst / Risk Lead screens stay closed to admin.
+    with pytest.raises(HTTPException):
+        await cases.any_reviewer(admin_user)

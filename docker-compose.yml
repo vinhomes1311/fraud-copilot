@@ -87,9 +87,10 @@ services:
       MODEL_ARTIFACT_PATH: ${MODEL_ARTIFACT_PATH:-/app/data/models/fraud_xgboost.joblib}
     volumes:
       - ./data:/app/data
-    # Measured on a dev laptop (scoring p95): 1 worker ~170 ms at 10 TPS,
-    # 2 workers ~110 ms at 10 and 20 TPS, 3 workers no better. Override with
-    # docker compose up --scale scoring-worker=N.
+    # Fixed at 2. Measured on a dev laptop (scoring p95): 1 worker ~170 ms at
+    # 10 TPS, 2 workers ~110 ms at 10 and 20 TPS, 3 workers no better.
+    # System Monitoring expects this many (EXPECTED_SCORING_WORKERS, default 2)
+    # and shows "Degraded 1/2" when one is down; change both together.
     deploy:
       replicas: 2
 
@@ -153,6 +154,10 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
+    # Named volume: the queues survive `docker compose down` and container
+    # recreation (the image's anonymous volume did not).
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -209,7 +214,47 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
+    restart: unless-stopped
+
+  # ---- Backups (README "Sao lưu và khôi phục") ----
+  # Every BACKUP_INTERVAL_S seconds, keeping the newest BACKUP_KEEP files in
+  # ./backups/postgres and ./backups/redis on the host.
+  postgres-backup:
+    image: postgres:16-alpine
+    entrypoint: ["sh", "/ops/backup.sh", "postgres"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-fraud}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-fraud}
+      PGDATABASE: ${POSTGRES_DB:-fraud}
+      BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-3600}
+      BACKUP_KEEP: ${BACKUP_KEEP:-24}
+    volumes:
+      - ./ops/backup:/ops:ro
+      - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis-backup:
+    image: redis:7-alpine
+    entrypoint: ["sh", "/ops/backup.sh", "redis"]
+    environment:
+      REDIS_HOST: redis
+      BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-3600}
+      BACKUP_KEEP: ${BACKUP_KEEP:-24}
+    volumes:
+      - ./ops/backup:/ops:ro
+      - ./backups:/backups
+      - redisdata:/data          # used only by restore.sh, with redis stopped
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   pgdata:
+  redisdata:
+  promdata:

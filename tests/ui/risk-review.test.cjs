@@ -508,13 +508,17 @@ test('admin monitoring honors its polling interval during simulator replay', asy
   now += 25000;
   receiveSimulatorState({ ...simulator, offset: 20 });
   await new Promise(setImmediate);
+  // The latency/throughput charts (5 s) and headline KPIs (10 s) poll by design;
+  // the heavier panels (pipeline, drift, performance) keep their 60 s interval.
   assert.deepEqual(requests.slice(afterLogin).map(({ path }) => path), [
     '/api/v1/monitoring/services', '/api/v1/admin/queues',
+    '/api/v1/cases/analytics/ml-operations?window_minutes=60&chart_minutes=15',
+    '/api/v1/cases/analytics/operations-summary',
   ]);
 
   const beforeManualRefresh = requests.length;
   await element('#refresh-button').handlers.click({ type: 'click' });
-  assert.equal(requests.length - beforeManualRefresh, 6);
+  assert.equal(requests.length - beforeManualRefresh, 7);   // includes the KPI summary
 });
 
 test('model details show input data, prompt and playbook versions for traceability', () => {
