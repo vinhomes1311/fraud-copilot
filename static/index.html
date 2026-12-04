@@ -83,6 +83,7 @@
           <button id="analytics-nav" class="nav-item" data-roles="analyst,risk_lead" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
           <button id="review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="classifications-nav" class="nav-item" data-roles="analyst,risk_lead" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
+          <button id="brief-reviews-nav" class="nav-item" data-roles="analyst,risk_lead" title="Brief Reviews"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l3 3v15H6z" /><path d="m9 13 2 2 4-4" /></svg> Brief Reviews</button>
           <button id="manual-review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="audit-log-nav" class="nav-item" data-roles="admin" title="Audit Log">Audit Log</button>
           <button id="admin-monitoring-nav" class="nav-item" data-roles="admin" title="System Monitoring">System Monitoring</button>
@@ -112,7 +113,7 @@
               <article class="dashboard-kpi"><div class="dashboard-kpi-icon purple">%</div><div><small>Review Rate</small><strong id="dashboard-review-rate">—</strong><span>Open high- and medium-risk cases / scored transactions</span></div></article>
             </div>
             <div class="dashboard-grid">
-              <article class="dashboard-panel dashboard-ml-decision-panel">
+              <article class="dashboard-panel dashboard-ml-decision-panel hidden" data-roles="risk_lead">
                 <div class="dashboard-panel-heading"><div><h4>Analyst Decisions by Risk Level</h4><p>Decision outcomes grouped by model-predicted risk level.</p></div></div>
                 <div id="dashboard-decision-breakdown" class="decision-breakdown-grid dashboard-decision-breakdown" aria-live="polite"><p class="dashboard-empty">Loading decision data...</p></div>
               </article>
@@ -232,6 +233,31 @@
             <section class="queue-card">
               <div class="toolbar"><label class="search-wrap"><input id="audit-log-search" type="search" placeholder="Search actor, event, or entity..." /></label></div>
               <div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Event</th><th>Entity</th><th>Details</th></tr></thead><tbody id="audit-log-body"><tr><td colspan="5" class="loading">Loading audit log...</td></tr></tbody></table></div>
+            </section>
+          </section>
+          <section id="brief-reviews-content" class="hidden" aria-labelledby="brief-reviews-heading">
+            <div class="section-heading">
+              <div><h3 id="brief-reviews-heading">Brief Reviews</h3><p>See each reviewer’s rating and notes for case briefs, including earlier versions.</p></div>
+            </div>
+            <section class="queue-card">
+              <div class="manual-review-tabs" role="group" aria-label="Feedback rating">
+                <button id="brief-reviews-useful" class="manual-review-tab active" type="button" aria-pressed="true">Useful <span id="brief-reviews-useful-count"></span></button>
+                <button id="brief-reviews-not-useful" class="manual-review-tab" type="button" aria-pressed="false">Not useful <span id="brief-reviews-not-useful-count"></span></button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Case / transaction</th><th>Priority</th><th>Reviewer</th><th>Reviewed at</th><th>Feedback note</th><th>Action</th></tr></thead>
+                  <tbody id="brief-reviews-body"></tbody>
+                </table>
+              </div>
+              <div class="table-footer">
+                <span id="brief-reviews-count" role="status"></span>
+                <div>
+                  <button id="brief-reviews-prev" class="page-button" type="button" aria-label="Previous page" disabled>‹</button>
+                  <span id="brief-reviews-page" class="page-button active">1 / 1</span>
+                  <button id="brief-reviews-next" class="page-button" type="button" aria-label="Next page" disabled>›</button>
+                </div>
+              </div>
             </section>
           </section>
           <section id="manual-review-content" class="manual-review-content hidden">
