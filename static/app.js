@@ -991,8 +991,10 @@ function renderDashboard(data) {
   const navCount = $("#review-nav-count");
   navCount.textContent = formatter.format(reviewCount);
   navCount.classList.toggle("hidden", reviewCount === 0);
-  if (state.user?.role === "analyst") renderDecisionBreakdown(data.decision_breakdown || []);
-  if (state.user?.role === "risk_lead") void loadDrift(!$("#overview-drift .drift-summary"));
+  if (state.user?.role === "risk_lead") {
+    renderDecisionBreakdown(data.decision_breakdown || []);
+    void loadDrift(!$("#overview-drift .drift-summary"));
+  }
 
   const cases = data.recent_cases || [];
   $("#dashboard-recent-cases").innerHTML = cases.length
@@ -1141,7 +1143,7 @@ async function loadDashboard() {
     if (state.view === "dashboard") renderDashboard(data);
   } catch (error) {
     if (state.view === "dashboard") {
-      if (state.user?.role === "analyst") {
+      if (state.user?.role === "risk_lead") {
         $("#dashboard-decision-breakdown").innerHTML = `<p class="dashboard-empty">Unable to load overview data: ${escapeHtml(error.message)}</p>`;
       }
       showToast(error.message);

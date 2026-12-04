@@ -127,6 +127,8 @@ async def test_analytics_excludes_cases_with_manual_decisions():
             assert f"'{action}'" in query
     assert result["total"] == 0
     assert result["decision_summary"]["confirmed_fraud"] == 4
+    assert result["decision_breakdown"] == []
+    assert all("decision_count" not in query for _, query, _ in database.queries)
     assert "c.risk_level IN ('HIGH', 'MEDIUM')" in transactions_query
 
 
@@ -136,11 +138,9 @@ async def test_risk_lead_analytics_lists_only_escalated_cases():
     previous_db = state.db
     state.db = database
     try:
-        result = await list_analytics_transactions(user=User("lead1", Role.RISK_LEAD), limit=10, offset=0)
+        await list_analytics_transactions(user=User("lead1", Role.RISK_LEAD), limit=10, offset=0)
     finally:
         state.db = previous_db
-    assert result["decision_breakdown"] == []
-    assert all("decision_count" not in query for _, query, _ in database.queries)
     transactions_query = database.queries[0][1]
     total_query = database.queries[1][1]
     for query in (transactions_query, total_query):
@@ -166,7 +166,7 @@ async def test_analytics_returns_latest_decisions_grouped_by_model_risk():
     state.db = database
     try:
         result = await list_analytics_transactions(
-            user=User("analyst1", Role.ANALYST), limit=10, offset=0
+            user=User("lead1", Role.RISK_LEAD), limit=10, offset=0
         )
     finally:
         state.db = previous_db
@@ -338,7 +338,7 @@ async def test_dashboard_returns_case_metrics_without_system_monitoring_data(rol
     assert "signal_health" not in result
     assert "latency_p95_ms" not in result["summary"]
     decision_queries = [sql for kind, sql, _ in database.queries if kind == "fetch" and "decision_count" in sql]
-    if role == Role.ANALYST:
+    if role == Role.RISK_LEAD:
         assert result["decision_breakdown"][0]["decision_count"] == 3
         decision_query, = decision_queries
         assert "ORDER BY ca.created_at DESC, ca.id DESC" in decision_query

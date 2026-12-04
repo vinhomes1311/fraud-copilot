@@ -445,7 +445,7 @@ test('Risk Lead uses the case note and return endpoints for review actions', asy
   ]);
 });
 
-test('Risk Overview shows the decision breakdown only to analysts', async () => {
+test('Risk Overview shows the decision breakdown only to Risk Leads', async () => {
   const html = readFileSync(resolve(root, 'static/index.html'), 'utf8');
   const [markup] = html.match(/<article[^>]*\bdashboard-ml-decision-panel\b[^>]*>/);
   const [, roles] = markup.match(/data-roles="([^"]+)"/);
@@ -466,9 +466,9 @@ test('Risk Overview shows the decision breakdown only to analysts', async () => 
       preventDefault() {}, currentTarget: { username: role, password: 'synthetic' },
     });
     await new Promise(setImmediate);
-    assert.equal(panel.classList.contains('hidden'), role === 'risk_lead');
+    assert.equal(panel.classList.contains('hidden'), role !== 'risk_lead');
     const chart = element('#dashboard-decision-breakdown').innerHTML;
-    if (role === 'analyst') assert.match(chart, /High Risk: 4 decisions/);
+    if (role === 'risk_lead') assert.match(chart, /High Risk: 4 decisions/);
     else assert.equal(chart, '');
   }
 });

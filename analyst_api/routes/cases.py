@@ -329,7 +329,7 @@ async def list_analytics_transactions(
     )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
-    decision_breakdown = await _decision_breakdown() if user.role == Role.ANALYST else []
+    decision_breakdown = await _decision_breakdown() if user.role == Role.RISK_LEAD else []
     return {
         "items": [dict(r) for r in rows],
         "limit": limit,
@@ -385,7 +385,7 @@ async def get_dashboard_analytics(
     user: User = Depends(any_reviewer),
 ):
     summary = await _operations_summary()
-    decision_breakdown = await _decision_breakdown() if user.role == Role.ANALYST else []
+    decision_breakdown = await _decision_breakdown() if user.role == Role.RISK_LEAD else []
     recent_cases = await state.db.rfetch(
         """SELECT c.case_id, c.txn_id, c.risk_level, c.status, c.created_at,
                   s.calibrated_prob,
