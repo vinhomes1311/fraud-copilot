@@ -6,7 +6,7 @@ window.RiskReview = (() => {
   const numeric = (value) => ["number", "string"].includes(typeof value) && String(value).trim() !== ""
     && Number.isFinite(Number(value)) ? Number(value) : null;
   const number = (value, digits = 2) => numeric(value) === null ? "No data"
-    : Number(value).toLocaleString("en-US", { maximumFractionDigits: digits });
+    : Number(value).toLocaleString(window.FraudPreferences?.locale() || "en-US", { maximumFractionDigits: digits });
   const featureNames = {
     amt: "Transaction amount", transaction_hour: "Transaction hour", hour_of_day: "Transaction hour",
     avg_amt_7d: "Average amount (previous 7 days)", avg_amt_24h: "Average amount (previous 24 hours)",

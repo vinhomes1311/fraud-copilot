@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#e9e5e0" />
     <title>Fraud Copilot | Risk operations</title>
-    <link rel="stylesheet" href="/static/styles.css?v=simulator-controls-2" />
+    <link rel="stylesheet" href="/static/styles.css?v=preferences-1" />
   </head>
   <body>
     <div id="toast" class="toast" role="status"></div>
@@ -24,14 +24,17 @@
         </div>
       </section>
     </main>
-    <main id="login-view" class="login-view hidden" lang="en">
+    <main id="login-view" class="login-view hidden">
       <div class="login-frame">
         <header class="login-header">
           <a class="login-brand" href="/" aria-label="Fraud Copilot">
             <img class="brand-mark" src="/static/fraud-copilot-logo.png?v=brand-3" alt="" />
             <span><b>Fraud <span>Copilot</span></b><small>RISK INTELLIGENCE</small></span>
           </a>
-          <div class="login-header-note"><i></i> Secure analyst workspace</div>
+          <div class="login-header-actions">
+            <div class="login-header-note"><i></i> Secure analyst workspace</div>
+            <button id="settings-nav-login" class="login-settings-button" type="button" aria-haspopup="dialog" aria-controls="settings-dialog" title="Settings">Settings</button>
+          </div>
         </header>
         <div class="login-layout">
           <section class="login-hero" aria-labelledby="login-hero-title">
@@ -89,8 +92,9 @@
           <button id="accounts-nav" class="nav-item" data-roles="admin" title="Account Management">Accounts</button>
           <button id="login-history-nav" class="nav-item" data-roles="admin" title="Login History">Login History</button>
           <button id="fault-lab-nav" class="nav-item hidden" data-roles="admin" title="Fault Injection">Fault Injection</button>
+          <button id="settings-nav" class="nav-item" type="button" aria-haspopup="dialog" aria-controls="settings-dialog" title="Settings"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a7.5 7.5 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a7.5 7.5 0 0 1-1.7-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a7.5 7.5 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a7.5 7.5 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z" /></svg> Settings</button>
         </nav>
-        <label class="global-search" data-roles="analyst,risk_lead"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="dashboard-search" type="search" placeholder="Tìm mã case hoặc giao dịch..." aria-label="Tìm mã case hoặc giao dịch"><kbd>Enter</kbd></label>
+        <label class="global-search" data-roles="analyst,risk_lead"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input id="dashboard-search" type="search" placeholder="Search case or transaction..." aria-label="Search case or transaction"><kbd>Enter</kbd></label>
         <div class="topbar-actions"><span class="live-status" data-roles="admin"><i></i> Scoring active</span><button id="refresh-button" class="icon-button" title="Refresh"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5" /><path d="M19 12a7 7 0 0 0-12-4L5 10" /><path d="M4 17v-5h5" /><path d="M5 12a7 7 0 0 0 12 4l2-2" /></svg></button><button id="account-button" class="account-button" type="button" aria-label="Open account profile" aria-haspopup="dialog" aria-controls="profile-dialog"><span class="avatar" id="user-avatar">A</span><span class="user-meta"><b id="user-name">Analyst</b><small id="user-role">Risk Analyst</small></span></button></div>
         <div class="sidebar-bottom">
           <div class="system-status" data-roles="admin"><span class="status-dot"></span><div><b>System status unknown</b><small>Open System Monitoring</small></div></div>
@@ -102,7 +106,7 @@
         <div class="page-body">
           <section id="dashboard-content" class="dashboard-content">
             <div class="dashboard-intro">
-              <div><p class="eyebrow">LIVE RISK OPERATIONS · FRAUD COPILOT</p><h3>Fraud <span>Operations</span></h3><p id="dashboard-updated">Loading data...</p></div>
+              <div><p class="eyebrow">LIVE RISK OPERATIONS · FRAUD COPILOT</p><h3>Fraud Operations</h3><p id="dashboard-updated">Loading data...</p></div>
               <button id="dashboard-review-link" class="primary-button">Review cases <span>→</span></button>
             </div>
             <div class="dashboard-kpis">
@@ -410,7 +414,28 @@
       </section>
     </main>
 
-    <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title" lang="en">
+    <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+      <button id="settings-close" class="profile-close" type="button" aria-label="Close settings">×</button>
+      <p class="profile-eyebrow">PREFERENCES</p>
+      <h2 id="settings-title">Settings</h2>
+      <p class="settings-description">Choose how Fraud Copilot looks and which language it uses.</p>
+      <p class="settings-note">Changes are saved automatically in this browser.</p>
+      <label class="settings-field" for="language-setting">
+        <span>Display language</span>
+        <select id="language-setting" name="language">
+          <option value="en">English</option>
+          <option value="vi">Tiếng Việt</option>
+        </select>
+      </label>
+      <label class="settings-field" for="theme-setting">
+        <span>Appearance</span>
+        <select id="theme-setting" name="theme">
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+    </dialog>
+    <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title">
       <button id="profile-close" class="profile-close" type="button" aria-label="Close profile">×</button>
       <p class="profile-eyebrow">RISK OPERATIONS PROFILE</p>
       <div class="profile-identity">
@@ -449,6 +474,7 @@
       <div id="detail-content" class="detail-page-content"></div>
     </aside>
     <script src="/static/risk-review.js?v=probability-display-1"></script>
+    <script src="/static/preferences.js?v=preferences-1"></script>
     <script src="/static/app.js?v=monitoring-refresh-1"></script>
   </body>
 </html>
