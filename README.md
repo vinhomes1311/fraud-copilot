@@ -188,7 +188,10 @@ Dashboard được serve bởi Analyst API tại `/`. Giao diện được phân
 - **Risk Lead:** review queue, Risk Analytics, lịch sử quyết định và manual review.
   Các case được chuyển lên nằm trong **Risk Analytics → Escalated Cases**.
 - **Admin:** System Monitoring, Fault Injection, quản lý tài khoản, lịch sử đăng nhập và audit log.
-  Để chạy giao dịch mô phỏng, chọn **Run Simulator** trong panel **Cases per Second** của System Monitoring.
+
+Trong **Manual Review**, mục **Reviewed** giữ các case đã tạo từ giao dịch chưa chấm điểm. Analyst và Risk Lead có thể mở lại case để xem hoặc cập nhật mức rủi ro và lý do; các cập nhật được ghi vào audit log.
+
+Để chạy giao dịch mô phỏng, chọn **Run Simulator** trong panel **Cases per Second** của System Monitoring.
 
 Admin xem hiệu năng model, hàng đợi và trạng thái service trong System Monitoring.
 Risk Lead xem thêm Data & Score Drift trong Risk Overview.
@@ -256,7 +259,9 @@ mật khẩu đã hash.
 | `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | Ghi nhận hoặc phân loại lại gian lận/an toàn/chưa đủ bằng chứng; lưu lịch sử |
 | `GET` | `/api/v1/cases/{case_id}` | Analyst, Risk Lead | Chi tiết case và lịch sử thao tác |
 | `GET` | `/api/v1/cases/analytics/ml-operations` | Admin | p95 inference latency và throughput từ Prometheus |
-| `GET` | `/api/v1/cases/manual-review/queue` | Analyst | Hàng đợi giao dịch chưa chấm điểm |
+| `GET` | `/api/v1/cases/manual-review/queue` | Analyst, Risk Lead | Hàng đợi giao dịch chưa chấm điểm |
+| `GET` | `/api/v1/cases/manual-review/history` | Analyst, Risk Lead | Đánh giá thủ công đã lưu |
+| `PUT` | `/api/v1/cases/manual-review/history/{case_id}` | Analyst, Risk Lead | Sửa mức rủi ro và lý do đánh giá; ghi audit |
 | `POST` | `/api/v1/cases/manual` | Analyst, Risk Lead | Tạo case thủ công cho giao dịch LOW/unscored |
 | `POST` | `/api/v1/cases/{case_id}/actions` | Analyst | `NOTE`, `NEEDS_MORE_INFO`, `CONFIRM_SIMULATED`, `ESCALATE` |
 | `POST` | `/api/v1/cases/{case_id}/notes` | Analyst, Risk Lead | Thêm note append-only |

@@ -3241,25 +3241,35 @@ body { background: #fff7f8; }
 @media (max-width: 700px) {
   .fault-injection-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.manual-review-tabs { display: flex; gap: 8px; padding: 16px 16px 0; border-bottom: 1px solid var(--line); }
+.manual-review-tab { padding: 10px 14px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; font: inherit; font-weight: 700; cursor: pointer; }
+.manual-review-tab.active { border-bottom-color: var(--blue); color: var(--blue); }
 .manual-review-list { display: grid; gap: 12px; padding: 16px; }
 .manual-review-item { padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .manual-review-item > header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .manual-review-item > header small { display: block; margin-top: 5px; color: var(--muted); overflow-wrap: anywhere; }
 .manual-review-errors { margin: 16px 0; color: var(--text); font-size: 13px; }
-.manual-review-errors ul { margin: 8px 0 0; padding-left: 20px; color: var(--red); }
+.validation-error-list { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.validation-error-list li { display: grid; gap: 3px; padding: 9px 11px; border-left: 3px solid var(--red); border-radius: 5px; color: var(--text); background: #fff6f6; }
+.validation-error-list li b { color: var(--red); }
+.validation-error-list li small { color: var(--muted); }
+.validation-error-list li.system-validation-error { border-left-color: #d97706; background: #fff9ed; }
+.validation-error-list li.system-validation-error b { color: #a65300; }
 .manual-review-item details { margin: 12px 0; color: var(--muted); font-size: 12px; }
 .manual-review-item details summary { cursor: pointer; }
 .manual-review-item details pre { max-height: 220px; overflow: auto; padding: 10px; background: #f8fafc; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .manual-review-actions { display: grid; grid-template-columns: minmax(140px, .7fr) minmax(200px, 1.3fr) auto; gap: 12px; align-items: end; margin-top: 16px; }
 .manual-review-actions label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .manual-review-actions select, .manual-review-actions input { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: #fff; }
+.manual-history-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .manual-fallback-message { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text); }
 .drift-coverage-note { margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid var(--muted); border-radius: 6px; color: var(--text); background: color-mix(in srgb, var(--muted) 10%, transparent); font-size: 13px; }
 .label-leak-message { margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--green); border-radius: 6px; color: var(--text); background: color-mix(in srgb, var(--green) 10%, transparent); }
 .manual-validation-section { border-left: 3px solid var(--red); padding: 12px; background: #fff8f8; }
-.manual-validation-section ul { margin: 8px 0 0; padding-left: 20px; color: var(--red); }
+.manual-validation-section .validation-error-list { margin-top: 8px; }
 @media (max-width: 760px) {
   .manual-review-actions { grid-template-columns: 1fr; }
+  .manual-history-actions { flex-direction: column; }
 }
 
 /* P95 processing latency inside the admin "Model Service Latency & Throughput" panel. */

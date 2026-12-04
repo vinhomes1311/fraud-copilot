@@ -229,8 +229,12 @@
             </section>
           </section>
           <section id="manual-review-content" class="manual-review-content hidden">
-            <div class="section-heading"><div><h3>Manual Review</h3><p>Inspect transactions that could not be scored and create a review case.</p></div></div>
+            <div class="section-heading"><div><h3>Manual Review</h3><p>Review unscored transactions, then revisit saved assessments to update the risk level or reason.</p></div></div>
             <section class="queue-card manual-review-card">
+              <div class="manual-review-tabs" role="tablist" aria-label="Manual review lists">
+                <button id="manual-review-pending-tab" class="manual-review-tab active" type="button" role="tab" aria-selected="true">Needs review</button>
+                <button id="manual-review-history-tab" class="manual-review-tab" type="button" role="tab" aria-selected="false">Reviewed</button>
+              </div>
               <div id="manual-review-list" class="manual-review-list"><p class="muted">Loading transactions...</p></div>
               <div class="table-footer">
                 <span id="manual-review-count">—</span>

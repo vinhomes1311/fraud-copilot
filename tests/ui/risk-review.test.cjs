@@ -276,6 +276,27 @@ test('demo reset asks for confirmation and restarts replay through the reset end
   assert.equal(messages[0], 'Deleted 3 demo transactions and 2 cases; replay restarted');
 });
 
+test('system scoring errors are shown in plain language without Python exception details', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const formatterCode = app.slice(
+    app.indexOf('function renderValidationErrors('),
+    app.indexOf('\nfunction renderProbabilityBar('),
+  );
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
+  const titleCase = (value) => String(value || "").replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
+  const render = vm.runInNewContext(`${formatterCode}; renderValidationErrors`, { escapeHtml, titleCase });
+  const html = render([{
+    field: "_system",
+    msg: "scoring failed after retries: InjectedFault('injected ML service failure (rate=1)')",
+  }]);
+
+  assert.match(html, /Scoring service/);
+  assert.match(html, /sent to Manual Review/);
+  assert.match(html, /Fault Injection is simulating an ML service outage/);
+  assert.doesNotMatch(html, /InjectedFault|rate=1|_system/);
+});
+
 const jsonResponse = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 
 function openDashboard({ session = new Map(), local = new Map(), hash = '', respond } = {}) {
