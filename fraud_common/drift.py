@@ -25,6 +25,13 @@ STABLE_MAX = 0.10
 MODERATE_MAX = 0.25
 # Below this many live rows, PSI is too noisy to report a status.
 MIN_ROWS = 200
+# The training baseline spans whole days, so a window covering only a few hours
+# of transaction time always looks drifted (hour of day, and the categories that
+# go with it). Judge drift only once the window covers at least one full day.
+MIN_COVERAGE_HOURS = 24.0
+# Coverage is measured between these quantiles of transaction time, so a few
+# stray rows with unrelated timestamps (manual tests) cannot stretch it.
+COVERAGE_QUANTILES = (0.05, 0.95)
 
 
 def _number(value: Any) -> float | None:
@@ -72,8 +79,23 @@ def psi(expected: Mapping[str, float], actual: Mapping[str, float]) -> float:
     return total
 
 
-def drift_status(value: float | None, rows: int) -> str:
-    if value is None or rows < MIN_ROWS:
+def coverage_hours(times: Iterable[Any]) -> float | None:
+    """Hours of transaction time covered by the middle 90% of ``times``.
+
+    ``times`` are datetimes (or None). Returns None when there are none.
+    """
+    stamps = sorted(t.timestamp() for t in times if t is not None)
+    if not stamps:
+        return None
+    low_q, high_q = COVERAGE_QUANTILES
+    last = len(stamps) - 1
+    low = stamps[int(round(low_q * last))]
+    high = stamps[int(round(high_q * last))]
+    return (high - low) / 3600.0
+
+
+def drift_status(value: float | None, rows: int, enough_time: bool = True) -> str:
+    if value is None or rows < MIN_ROWS or not enough_time:
         return "insufficient_data"
     if value < STABLE_MAX:
         return "stable"
@@ -113,14 +135,18 @@ def evaluate_drift(
     feature_rows: list[Mapping[str, Any]],
     scores: list[Any],
     risk_levels: list[str] | None = None,
+    window_hours: float | None = None,
 ) -> dict[str, Any]:
     """Compare live rows against the training-time baseline.
 
     ``feature_rows`` are the stored online feature dicts, ``scores`` the
     calibrated probabilities and ``risk_levels`` the routing decisions of the
-    same transactions.
+    same transactions. ``window_hours`` is how much transaction time the rows
+    cover (see ``coverage_hours``); below ``MIN_COVERAGE_HOURS`` every status
+    is ``insufficient_data`` while the PSI values are still reported.
     """
     rows = len(feature_rows)
+    enough_time = window_hours is None or window_hours >= MIN_COVERAGE_HOURS
     features = []
     for name, spec in baseline.get("features", {}).items():
         actual, count = proportions(spec, (row.get(name) for row in feature_rows))
@@ -129,7 +155,7 @@ def evaluate_drift(
             "feature": name,
             "label": spec.get("label", name),
             "psi": round(value, 4) if value is not None else None,
-            "status": drift_status(value, count),
+            "status": drift_status(value, count, enough_time),
             "rows": count,
             "missing_rate": round(actual.get(MISSING, 0.0), 4),
             "top_shift": _top_shift(spec, actual) if count else None,
@@ -142,7 +168,7 @@ def evaluate_drift(
         actual, count = proportions(spec, scores)
         value = psi(spec["expected"], actual) if count else None
         score_report = {"psi": round(value, 4) if value is not None else None,
-                        "status": drift_status(value, count), "rows": count,
+                        "status": drift_status(value, count, enough_time), "rows": count,
                         "top_shift": _top_shift(spec, actual) if count else None}
 
     review = None
@@ -165,5 +191,8 @@ def evaluate_drift(
         "score": score_report,
         "review_rate": review,
         "features": features,
-        "thresholds": {"stable_max": STABLE_MAX, "moderate_max": MODERATE_MAX, "min_rows": MIN_ROWS},
+        "coverage": {"hours": round(window_hours, 2) if window_hours is not None else None,
+                     "min_hours": MIN_COVERAGE_HOURS, "sufficient": enough_time},
+        "thresholds": {"stable_max": STABLE_MAX, "moderate_max": MODERATE_MAX, "min_rows": MIN_ROWS,
+                       "min_coverage_hours": MIN_COVERAGE_HOURS},
     }

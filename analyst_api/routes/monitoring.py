@@ -22,7 +22,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from fraud_common.config import get_settings
-from fraud_common.drift import evaluate_drift
+from fraud_common.drift import coverage_hours, evaluate_drift
 from fraud_common.metrics import (
     DEPENDENCY_UP, DRIFT_ALERT, FEATURE_PSI, LABEL_COVERAGE, LABELLED_FRAUDS, ONLINE_PRECISION,
     ONLINE_RECALL, SCORE_PSI, UNSCORED_RATE,
@@ -253,9 +253,10 @@ def load_baseline() -> dict[str, Any] | None:
 
 async def recent_rows(window: int) -> list[dict[str, Any]]:
     rows = await state.db.rfetch(
-        """SELECT status, features, calibrated_prob, risk_level, model_version,
-                  validation_errors, scored_at
-           FROM scoring_results ORDER BY scored_at DESC LIMIT $1""", window)
+        """SELECT s.status, s.features, s.calibrated_prob, s.risk_level, s.model_version,
+                  s.validation_errors, s.scored_at, t.txn_time
+           FROM scoring_results s LEFT JOIN transactions t ON t.txn_id = s.txn_id
+           ORDER BY s.scored_at DESC LIMIT $1""", window)
     return [dict(row) for row in rows]
 
 
@@ -284,6 +285,7 @@ def build_report(lineage: dict[str, Any], rows: list[dict[str, Any]]) -> dict[st
         [row["features"] for row in scored],
         [row["calibrated_prob"] for row in current],
         [row["risk_level"] for row in current],
+        window_hours=coverage_hours(row.get("txn_time") for row in scored),
     )
     times = [row["scored_at"] for row in rows if row.get("scored_at") is not None]
     report.update({

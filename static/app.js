@@ -814,7 +814,12 @@ function renderDrift(report, prefix = "dashboard") {
       <strong title="Population Stability Index">${psi(item.psi)}</strong>${driftPill(item.status)}
     </article>`;
   }).join("");
+  const coverage = report.coverage || {};
+  const coverageNote = coverage.sufficient === false
+    ? `<p class="drift-coverage-note">The window covers only ${escapeHtml(Number(coverage.hours || 0).toLocaleString("en-US", { maximumFractionDigits: 1 }))} h of transaction time. Drift is judged once it covers at least ${escapeHtml(String(coverage.min_hours || 24))} h, because a few hours of traffic never matches a full-day baseline (hour of day, category mix). PSI values below are indicative only.</p>`
+    : "";
   $(`#${prefix}-drift`).innerHTML = `
+    ${coverageNote}
     <div class="drift-summary">
       <div><small>Score distribution (PSI)</small><strong>${psi(score.psi)}</strong>${driftPill(score.status)}</div>
       <div><small>Review rate · expected → live</small><strong>${driftPercent(review.expected_rate)} → ${driftPercent(review.actual_rate)}</strong><span>Medium + High share of scored traffic</span></div>
@@ -1442,13 +1447,19 @@ function renderFaultLabResult() {
     return;
   }
   const errors = Array.isArray(result.validation_errors) ? result.validation_errors : [];
+  const probability = typeof result.calibrated_prob === "number"
+    ? `${(result.calibrated_prob * 100).toFixed(2)}%` : "—";
   host.innerHTML = `
     <dl>
       <dt>txn_id</dt><dd>${escapeHtml(result.txn_id || "—")}</dd>
       <dt>trace_id</dt><dd>${escapeHtml(result.trace_id || "—")}</dd>
       <dt>status</dt><dd>${escapeHtml(result.status || "QUEUED")}</dd>
       <dt>risk_level</dt><dd>${escapeHtml(result.risk_level || "—")}</dd>
+      <dt>fraud probability</dt><dd>${escapeHtml(probability)}</dd>
     </dl>
+    ${result.label_leak_dropped
+      ? `<p class="label-leak-message">Label leakage blocked: the API removed <code>is_fraud = ${escapeHtml(String(result.leaked_label))}</code> before queueing, so the model scored this transaction without it.</p>`
+      : ""}
     <b>Validation errors</b>
     <pre>${escapeHtml(errors.length ? JSON.stringify(errors, null, 2) : "[]")}</pre>
     ${result.status === "MANUAL_FALLBACK_UNSCORED"
@@ -1653,6 +1664,8 @@ function buildFaultLabPayload() {
   } else if (mode === "invalid") {
     const field = $("#fault-lab-invalid-value").value;
     payload[field] = field === "amt" ? -100 : 999;
+  } else if (mode === "leak") {
+    payload.is_fraud = Number($("#fault-lab-leak-value").value);
   } else if (mode === "advanced") {
     const advanced = JSON.parse($("#fault-lab-json").value);
     if (!advanced || typeof advanced !== "object" || Array.isArray(advanced)) {
@@ -1667,6 +1680,7 @@ function renderFaultLabComposer() {
   $("#fault-lab-missing-options").classList.toggle("hidden", mode !== "missing");
   $("#fault-lab-type-options").classList.toggle("hidden", mode !== "type");
   $("#fault-lab-invalid-options").classList.toggle("hidden", mode !== "invalid");
+  $("#fault-lab-leak-options").classList.toggle("hidden", mode !== "leak");
   $("#fault-lab-advanced-options").classList.toggle("hidden", mode !== "advanced");
   try {
     const payload = buildFaultLabPayload();
@@ -2246,6 +2260,7 @@ $("#fault-lab-type-field").addEventListener("change", () => {
 });
 $("#fault-lab-type-value").addEventListener("input", renderFaultLabComposer);
 $("#fault-lab-invalid-value").addEventListener("change", renderFaultLabComposer);
+$("#fault-lab-leak-value").addEventListener("change", renderFaultLabComposer);
 $("#fault-lab-json").addEventListener("input", renderFaultLabComposer);
 renderFaultLabComposer();
 window.addEventListener("popstate", () => {

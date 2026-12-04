@@ -174,3 +174,88 @@ def test_inference_predict_with_artifact():
             pytest.skip("Model artifact not found; skipping live artifact prediction test")
         finally:
             _artifact.cache_clear()
+
+
+def _reload_settings(monkeypatch, path, interval=5.0):
+    from unittest.mock import MagicMock
+    from scoring_worker.pipeline import inference
+
+    settings = MagicMock(model_artifact_path=str(path), model_reload_interval_s=interval)
+    monkeypatch.setattr(inference, "get_settings", lambda: settings)
+    return inference
+
+
+def _fake_artifact(version):
+    from unittest.mock import MagicMock
+    return {"pipeline": MagicMock(named_steps={"model": MagicMock()}), "model_version": version}
+
+
+def test_model_is_reloaded_when_the_artifact_file_changes(tmp_path, monkeypatch):
+    import os
+    path = tmp_path / "model.joblib"
+    path.write_text("v1")
+    inference = _reload_settings(monkeypatch, path)
+    monkeypatch.setattr(inference, "load_artifact", lambda p: _fake_artifact(open(p).read()))
+    inference._artifact.cache_clear()
+    try:
+        assert inference.warm_up() == "v1"
+        path.write_text("v2-new")
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10**9))
+        assert inference.warm_up() == "v1"            # not checked again before the interval
+        inference._loaded["checked_at"] -= 10
+        assert inference.warm_up() == "v2-new"        # swapped without a restart
+    finally:
+        inference._artifact.cache_clear()
+
+
+def test_broken_new_artifact_keeps_serving_the_old_model(tmp_path, monkeypatch):
+    import os
+    path = tmp_path / "model.joblib"
+    path.write_text("v1")
+    inference = _reload_settings(monkeypatch, path)
+
+    def load(p):
+        content = open(p).read()
+        if content.startswith("partial"):
+            raise EOFError("truncated file")
+        return _fake_artifact(content)
+
+    monkeypatch.setattr(inference, "load_artifact", load)
+    inference._artifact.cache_clear()
+    try:
+        assert inference.warm_up() == "v1"
+        path.write_text("partial copy")
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10**9))
+        inference._loaded["checked_at"] -= 10
+        assert inference.warm_up() == "v1"            # old model still serves
+        path.write_text("v2")                         # copy finished
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 2 * 10**9))
+        inference._loaded["checked_at"] -= 10
+        assert inference.warm_up() == "v2"
+    finally:
+        inference._artifact.cache_clear()
+
+
+def test_missing_model_at_startup_still_raises(tmp_path, monkeypatch):
+    import pytest
+    inference = _reload_settings(monkeypatch, tmp_path / "absent.joblib")
+
+    def load(p):
+        raise FileNotFoundError(p)
+
+    monkeypatch.setattr(inference, "load_artifact", load)
+    inference._artifact.cache_clear()
+    try:
+        with pytest.raises(FileNotFoundError):
+            inference.warm_up()
+    finally:
+        inference._artifact.cache_clear()
+
+
+def test_save_artifact_leaves_no_temporary_files(tmp_path):
+    from ml_pipeline.model import save_artifact
+
+    artifact = {"model_version": "v9", "metrics": {}, "threshold": 0.5, "calibrator": None,
+                "calibration": {"method": "none"}, "feature_columns": ["amt"], "pipeline": None}
+    save_artifact(artifact, tmp_path / "m.joblib")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["m.joblib", "m.json"]
