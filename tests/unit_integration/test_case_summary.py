@@ -384,7 +384,7 @@ async def test_ml_operations_queries_prometheus_latency_and_throughput(monkeypat
 
     fake_db = FakeDb()
     monkeypatch.setattr(case_routes.state, "db", fake_db)
-    result = await get_ml_operations(user=User("admin", Role.ADMIN), window_minutes=60)
+    result = await get_ml_operations(user=User("admin", Role.ADMIN), window_minutes=60, chart_minutes=15)
     # The P95 latency card: end-to-end processing latency of scored rows in the window.
     assert result["processing_p95_ms"] == 182.4 and result["processing_scored"] == 3600
     assert "percentile_cont(0.95)" in fake_db.sql and fake_db.args == (60,)
@@ -394,6 +394,10 @@ async def test_ml_operations_queries_prometheus_latency_and_throughput(monkeypat
     assert result["throughput_rps"][0]["value"] == 12.5
     assert any('fraud_stage_seconds_bucket{stage="inference"}' in query for query in observed_queries)
     assert any('fraud_stage_seconds_count{stage="inference"}' in query for query in observed_queries)
+    # Live charts: 15-minute range at a 5 s step and a 30 s rate window, so they
+    # follow traffic within seconds instead of averaging the last 5 minutes.
+    assert result["chart_minutes"] == 15 and result["step_seconds"] == 5
+    assert all("[30s]" in query for query in observed_queries)
 
 
 @pytest.mark.parametrize(

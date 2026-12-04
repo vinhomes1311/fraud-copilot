@@ -341,11 +341,9 @@ async def list_analytics_transactions(
     }
 
 
-@router.get("/analytics/dashboard")
-async def get_dashboard_analytics(
-    user: User = Depends(any_reviewer),
-):
-    summary = await state.db.rfetchrow(
+async def _operations_summary():
+    """Headline counts shared by the Risk Overview and admin System Monitoring."""
+    return await state.db.rfetchrow(
         """SELECT count(*) FILTER (WHERE s.status = 'SCORED') AS total_scored,
                   count(*) FILTER (
                       WHERE s.status = 'SCORED' AND s.scored_at >= now() - interval '60 minutes'
@@ -373,6 +371,20 @@ async def get_dashboard_analytics(
            FROM scoring_results s
            LEFT JOIN cases c ON c.txn_id = s.txn_id"""
     )
+
+
+@router.get("/analytics/operations-summary")
+async def get_operations_summary(user: User = Depends(admin_only)):
+    """The four headline KPIs (processed, open High/Medium, review rate) for System
+    Monitoring, without the case lists of the analyst dashboard."""
+    return {"summary": dict(await _operations_summary())}
+
+
+@router.get("/analytics/dashboard")
+async def get_dashboard_analytics(
+    user: User = Depends(any_reviewer),
+):
+    summary = await _operations_summary()
     decision_breakdown = await _decision_breakdown()
     recent_cases = await state.db.rfetch(
         """SELECT c.case_id, c.txn_id, c.risk_level, c.status, c.created_at,
@@ -439,10 +451,18 @@ async def _query_prometheus_range(
 async def get_ml_operations(
     user: User = Depends(admin_only),
     window_minutes: int = Query(60, ge=15, le=1440),
+    chart_minutes: int = Query(15, ge=5, le=1440),
 ):
+    """P95 card over ``window_minutes``; live charts over the last ``chart_minutes``.
+
+    The charts are polled every few seconds, so they use a short range, a step of
+    about 5 s and a short rate window: a 5-minute rate window made the lines trail
+    real traffic by minutes (and keep showing load long after it stopped).
+    """
     end = time.time()
-    start = end - window_minutes * 60
-    step = max(15, window_minutes * 60 // 60)
+    start = end - chart_minutes * 60
+    step = max(5, chart_minutes * 60 // 180)              # ~180 points per chart
+    rate_window = f"{max(30, 3 * step)}s"                 # >= 6 scrapes at 5 s
     settings = get_settings()
 
     try:
@@ -453,14 +473,14 @@ async def get_ml_operations(
                 _query_prometheus_range(
                     client,
                     "histogram_quantile(0.95, sum by (le) "
-                    "(rate(fraud_stage_seconds_bucket{stage=\"inference\"}[5m]))) * 1000",
+                    f"(rate(fraud_stage_seconds_bucket{{stage=\"inference\"}}[{rate_window}]))) * 1000",
                     start,
                     end,
                     step,
                 ),
                 _query_prometheus_range(
                     client,
-                    "sum(rate(fraud_stage_seconds_count{stage=\"inference\"}[5m]))",
+                    f"sum(rate(fraud_stage_seconds_count{{stage=\"inference\"}}[{rate_window}]))",
                     start,
                     end,
                     step,
@@ -483,6 +503,7 @@ async def get_ml_operations(
     p95 = processing["p95_ms"] if processing else None
     return {
         "window_minutes": window_minutes,
+        "chart_minutes": chart_minutes,
         "step_seconds": step,
         "latency_p95_ms": latency,
         "throughput_rps": throughput,

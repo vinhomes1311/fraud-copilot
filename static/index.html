@@ -128,6 +128,12 @@
           </section>
           <section id="admin-monitoring-content" class="hidden">
             <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div></div>
+            <div class="dashboard-kpis monitoring-kpis">
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon blue"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6 4 4 6-8" /><path d="M15 7h5v5" /></svg></div><div><small>Transactions Processed</small><strong id="monitoring-total">—</strong><span id="monitoring-total-subtitle">— transactions in the last 60 minutes</span></div></article>
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon red"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4" /><path d="M12 16h.01" /></svg></div><div><small>Open High-Risk Cases</small><strong id="monitoring-high">—</strong><span id="monitoring-high-subtitle">— new cases in the last 60 minutes</span></div></article>
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon amber"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg></div><div><small>Open Medium-Risk Cases</small><strong id="monitoring-medium">—</strong><span id="monitoring-medium-subtitle">— unscored transactions</span></div></article>
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon purple">%</div><div><small>Review Rate</small><strong id="monitoring-review-rate">—</strong><span>Open high- and medium-risk cases / scored transactions</span></div></article>
+            </div>
             <div class="dashboard-grid">
               <article class="dashboard-panel dashboard-service-health-panel">
                 <div class="dashboard-panel-heading">
@@ -154,7 +160,7 @@
                 </div>
               </article>
               <article class="dashboard-panel dashboard-ml-operations-panel">
-                <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 60 minutes.</p></div><span class="chart-live-indicator">Prometheus</span></div>
+                <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 15 minutes · updates every 5 seconds.</p></div><span class="chart-live-indicator">Prometheus</span></div>
                 <div class="ml-operations-kpi"><div class="dashboard-kpi-icon green"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg></div><div><small>P95 Latency · 60 min</small><strong id="ml-operations-p95">—</strong><span id="ml-operations-p95-subtitle">Core processing target: ≤ 500 ms</span></div></div>
                 <div id="dashboard-ml-operations-chart" class="ml-operations-chart" aria-live="polite"><p class="chart-empty">Loading model metrics...</p></div>
               </article>

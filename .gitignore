@@ -67,3 +67,6 @@ junit*.xml
 *.log
 .DS_Store
 Thumbs.db
+
+# Database and queue backups (ops/backup)
+/backups/
