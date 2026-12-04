@@ -55,6 +55,9 @@ const state = {
     queueLoadedAt: 0,
     queueLoading: false,
     mlOperationsLoadedAt: 0,
+    mlOperationsLoading: false,
+    kpisLoadedAt: 0,
+    kpisLoading: false,
     drift: { loadedAt: 0, loading: false },
     performance: { loadedAt: 0, loading: false },
   },
@@ -196,7 +199,7 @@ function animateCurrentView() {
   }
   const views = {
     dashboard: ["#dashboard-content", ".dashboard-intro, .dashboard-kpi, .dashboard-panel"],
-    "admin-monitoring": ["#admin-monitoring-content", ".section-heading, .dashboard-panel"],
+    "admin-monitoring": ["#admin-monitoring-content", ".section-heading, .dashboard-kpi, .dashboard-panel"],
     review: ["#review-content", "#review-kpi-grid > .kpi-card, .section-heading, .queue-card"],
     analytics: ["#review-content", "#analytics-kpi-grid > .kpi-card, .section-heading, .queue-card, .decision-summary-card"],
     classifications: ["#classifications-content", ".section-heading, .queue-card"],
@@ -266,6 +269,10 @@ function startSimulatorPolling() {
   if (state.simulatorPollTimer !== null) return;
   if (state.user?.role !== "admin") return;
   state.simulatorPollTimer = setInterval(() => {
+    if (state.token && state.view === "admin-monitoring") {
+      void loadMlOperations();
+      void loadOperationsKpis();
+    }
     void syncSimulatorState().catch((error) => {
       if (state.simulatorSyncError !== error.message) showToast(error.message);
       state.simulatorSyncError = error.message;
@@ -730,7 +737,10 @@ function renderMlSeriesChart(host, series, rows, windowMinutes, stepSeconds) {
 }
 function renderMlOperationsChart(metrics) {
   const host = $("#dashboard-ml-operations-chart");
-  const windowMinutes = Number(metrics.window_minutes) || 60;
+  // Charts refresh every few seconds; do not redraw under the pointer, which would
+  // close the tooltip the user is reading. The next refresh after leaving redraws.
+  if (host.matches(":hover") && host.querySelector("svg")) return;
+  const windowMinutes = Number(metrics.chart_minutes) || Number(metrics.window_minutes) || 15;
   const valid = (point) => Number.isFinite(Number(point.timestamp)) && Number.isFinite(Number(point.value));
   host.innerHTML = ML_CHART_SERIES.map((series) => `<div class="ml-series-chart" data-series="${series.id}"></div>`).join("");
   ML_CHART_SERIES.forEach((series) => {
@@ -749,10 +759,15 @@ function renderProcessingLatency(metrics) {
     ? `Core processing target: ≤ 500 ms · ${scored.toLocaleString("en-US")} scored transactions`
     : "Core processing target: ≤ 500 ms · no scored transactions in the last 60 minutes";
 }
+// Latency/throughput charts follow live traffic like "Cases per Second".
+const ML_OPERATIONS_REFRESH_MS = 5000;
 async function loadMlOperations(force = false) {
-  if (!force && Date.now() - state.monitoring.mlOperationsLoadedAt < MONITORING_REFRESH_MS) return;
+  const panel = state.monitoring;
+  if (panel.mlOperationsLoading) return;
+  if (!force && Date.now() - panel.mlOperationsLoadedAt < ML_OPERATIONS_REFRESH_MS) return;
+  panel.mlOperationsLoading = true;
   try {
-    const metrics = await api("/cases/analytics/ml-operations?window_minutes=60");
+    const metrics = await api("/cases/analytics/ml-operations?window_minutes=60&chart_minutes=15");
     if (state.view === "admin-monitoring") {
       renderProcessingLatency(metrics);
       renderMlOperationsChart(metrics);
@@ -763,7 +778,8 @@ async function loadMlOperations(force = false) {
       showToast(error.message);
     }
   } finally {
-    state.monitoring.mlOperationsLoadedAt = Date.now();
+    panel.mlOperationsLoadedAt = Date.now();
+    panel.mlOperationsLoading = false;
   }
 }
 const MONITORING_REFRESH_MS = 60000;
@@ -911,21 +927,44 @@ async function releaseLabels() {
     button.disabled = false;
   }
 }
-function renderDashboard(data) {
-  const summary = data.summary || {};
+// The four headline KPIs; prefix "dashboard" = Risk Overview, "monitoring" = System Monitoring.
+function renderOperationsKpis(summary, prefix) {
   const total = Number(summary.total_scored) || 0;
   const high = Number(summary.high_open) || 0;
   const medium = Number(summary.medium_open) || 0;
   const formatter = new Intl.NumberFormat("en-US");
-  $("#dashboard-total").textContent = formatter.format(total);
-  $("#dashboard-total-subtitle").textContent = `${formatter.format(Number(summary.scored_last_hour) || 0)} transactions in the last 60 minutes`;
-  $("#dashboard-high").textContent = formatter.format(high);
-  $("#dashboard-high-subtitle").textContent = `${formatter.format(Number(summary.high_open_last_hour) || 0)} new cases in the last 60 minutes`;
-  $("#dashboard-medium").textContent = formatter.format(medium);
-  $("#dashboard-medium-subtitle").textContent = "Open medium-risk cases awaiting review";
-  $("#dashboard-review-rate").textContent = total
+  $(`#${prefix}-total`).textContent = formatter.format(total);
+  $(`#${prefix}-total-subtitle`).textContent = `${formatter.format(Number(summary.scored_last_hour) || 0)} transactions in the last 60 minutes`;
+  $(`#${prefix}-high`).textContent = formatter.format(high);
+  $(`#${prefix}-high-subtitle`).textContent = `${formatter.format(Number(summary.high_open_last_hour) || 0)} new cases in the last 60 minutes`;
+  $(`#${prefix}-medium`).textContent = formatter.format(medium);
+  $(`#${prefix}-medium-subtitle`).textContent = "Open medium-risk cases awaiting review";
+  $(`#${prefix}-review-rate`).textContent = total
     ? `${((high + medium) / total * 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`
     : "—";
+}
+const OPERATIONS_KPI_REFRESH_MS = 10000;
+async function loadOperationsKpis(force = false) {
+  const panel = state.monitoring;
+  if (panel.kpisLoading) return;
+  if (!force && Date.now() - panel.kpisLoadedAt < OPERATIONS_KPI_REFRESH_MS) return;
+  panel.kpisLoading = true;
+  try {
+    const data = await api("/cases/analytics/operations-summary");
+    if (state.view === "admin-monitoring") renderOperationsKpis(data.summary || {}, "monitoring");
+  } catch (error) {
+    if (state.view === "admin-monitoring") showToast(error.message);
+  } finally {
+    panel.kpisLoadedAt = Date.now();
+    panel.kpisLoading = false;
+  }
+}
+function renderDashboard(data) {
+  const summary = data.summary || {};
+  const high = Number(summary.high_open) || 0;
+  const medium = Number(summary.medium_open) || 0;
+  const formatter = new Intl.NumberFormat("en-US");
+  renderOperationsKpis(summary, "dashboard");
   const reviewCount = Number(summary.open_count ?? high + medium) || 0;
   const navCount = $("#review-nav-count");
   navCount.textContent = formatter.format(reviewCount);
@@ -1060,6 +1099,7 @@ async function loadAdminMonitoring(force = false) {
       loadAdminPipeline(force),
       loadAdminQueues(force),
       loadMlOperations(force),
+      loadOperationsKpis(force),
       loadDrift(force),
       loadPerformance(force),
     ]);

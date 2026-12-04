@@ -23,6 +23,7 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 - [Observability](#observability)
 - [Test và benchmark](#test-và-benchmark)
 - [Cơ chế xử lý lỗi](#cơ-chế-xử-lý-lỗi)
+- [Sao lưu và khôi phục](#sao-lưu-và-khôi-phục)
 - [Cấu trúc thư mục](#cấu-trúc-thư-mục)
 
 ## Kiến trúc
@@ -507,6 +508,65 @@ Quy trình benchmark model/LLM xem [docs/benchmarks/README.md](docs/benchmarks/R
 - Các handler được thiết kế idempotent để an toàn với at-least-once delivery.
 - Giao dịch và brief không đưa nhãn `is_fraud` vào luồng suy luận; transaction
   hiển thị cho analyst đã được che PII.
+
+Khi một service sập (mọi service đều `restart: unless-stopped`, Docker tự bật lại
+khi tiến trình chết; đo thực tế: analyst-api trở lại sau ~2 s, Prometheus sau vài giây):
+
+| Service sập | Ảnh hưởng | Không bị ảnh hưởng | Phát hiện |
+|---|---|---|---|
+| Analyst API | Nginx trả 502: dashboard và nhận giao dịch dừng; simulator web dừng (chạy trong API); `case_events` dồn trong Redis nên case/brief mới tạo trễ | Worker vẫn chấm hết job đã trong hàng đợi; job và event nằm an toàn trong Redis, API lên lại thì xử lý tiếp | Healthcheck `/readyz`; cảnh báo `FraudAnalystApiUnavailable` sau 1 phút |
+| Prometheus | System Health báo Prometheus *down*, trạng thái worker *unknown*; biểu đồ latency/throughput 503; không có metric và cảnh báo trong lúc sập | Chấm điểm, case, brief, drift (đọc từ DB) vẫn chạy bình thường | Chính System Health; metric lưu trong volume `promdata` nên lịch sử không mất |
+
+Docker chỉ tự bật lại khi tiến trình *thoát*. Tiến trình treo (còn sống nhưng không trả
+lời) bị healthcheck đánh dấu `unhealthy` nhưng Compose không tự khởi động lại; cần
+`docker compose restart <service>` hoặc một orchestrator (Kubernetes) để tự xử lý.
+
+## Sao lưu và khôi phục
+
+Hai service chạy cùng stack và sao lưu định kỳ ra thư mục `backups/` trên máy host
+(không commit). Mỗi file ghi ra `.tmp` rồi mới đổi tên, nên file dở dang không bao giờ
+trông như backup hợp lệ; chỉ giữ `BACKUP_KEEP` bản mới nhất.
+
+| Service | Cách sao lưu | File |
+|---|---|---|
+| `postgres-backup` | `pg_dump -Fc` (nén, khôi phục từng bảng được) | `backups/postgres/fraud-<UTC>.dump` |
+| `redis-backup` | `redis-cli --rdb`: snapshot nhất quán của hàng đợi, trạng thái simulator, khóa chống trùng | `backups/redis/redis-<UTC>.rdb` |
+
+`BACKUP_INTERVAL_S` (mặc định 3600, tính từ lúc bắt đầu lần này đến lúc bắt đầu lần sau) và `BACKUP_KEEP` (mặc định 24) chỉnh trong `.env`. Khi demo có thể đặt 30 s; lưu ý `pg_dump` khoảng 44 MB mất ~30 s trên laptop, nên ở mức này PostgreSQL được sao lưu gần như liên tục.
+Redis lưu trong volume `redisdata` (kèm AOF) nên hàng đợi còn nguyên sau
+`docker compose down`/`up`; backup dùng khi volume hỏng hoặc cần quay về thời điểm cũ.
+
+Sao lưu ngay một bản:
+
+```powershell
+docker compose run --rm --no-deps --entrypoint sh postgres-backup /ops/backup.sh postgres once
+docker compose run --rm --no-deps --entrypoint sh redis-backup /ops/backup.sh redis once
+```
+
+Khôi phục PostgreSQL (dừng các service ghi DB trước):
+
+```powershell
+docker compose stop analyst-api scoring-worker llm-worker
+docker compose run --rm --no-deps --entrypoint sh postgres-backup /ops/restore.sh postgres /backups/postgres/<file>.dump
+docker compose up -d
+```
+
+Khôi phục Redis (script từ chối chạy nếu Redis còn đang chạy):
+
+```powershell
+docker compose stop redis
+docker compose run --rm --no-deps --entrypoint sh redis-backup /ops/restore.sh redis /backups/redis/<file>.rdb
+docker compose up -d
+```
+
+Lưu ý: khi bật AOF, Redis 7 bỏ qua `dump.rdb` và khởi động rỗng, nên script nạp snapshot
+với AOF tắt rồi bật AOF để Redis ghi lại AOF từ dữ liệu vừa nạp. Cả hai quy trình đã được
+kiểm tra: khôi phục PostgreSQL vào một database tạm khớp số dòng với bản gốc, khôi phục
+Redis vào một volume tạm cho đủ số key sau khi khởi động lại bình thường.
+
+Giới hạn: backup nằm trên cùng máy với dữ liệu, nên không chống được hỏng ổ đĩa hay mất
+máy; khi triển khai thật cần chép `backups/` ra nơi khác (object storage) và dùng
+replica (streaming replication cho PostgreSQL, Sentinel cho Redis) để chịu lỗi không gián đoạn.
 
 ## Cấu trúc thư mục
 

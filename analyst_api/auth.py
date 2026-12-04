@@ -128,6 +128,7 @@ async def simulator_or_reviewer(
     if x_api_key:
         return await require_simulator(x_api_key)
     user = await current_user(creds)
-    if user.role not in {Role.ANALYST, Role.RISK_LEAD}:
+    # Admin included: the Fault Lab polls /transactions/{id}/result after injecting.
+    if user.role not in {Role.ANALYST, Role.RISK_LEAD, Role.ADMIN}:
         raise HTTPException(403, "Không đủ quyền")
     return user

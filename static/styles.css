@@ -1983,6 +1983,7 @@ body { background: #fff7f8; }
   animation: dashboard-card-glow 7s ease-in-out infinite alternate;
 }
 .app-shell.dashboard-theme .dashboard-kpi:nth-child(2n) { top: -12px; }
+.app-shell.dashboard-theme .monitoring-kpis { margin: 26px 0 30px; }
 .app-shell.dashboard-theme .dashboard-kpi:nth-child(odd) { top: 13px; }
 .app-shell.dashboard-theme .dashboard-kpi:hover {
   z-index: 2;

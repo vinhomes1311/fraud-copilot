@@ -63,6 +63,10 @@ class Settings:
     # Scoring workers check the artifact file this often and swap in a new model
     # when it changes, so replacing the model needs no restart (0 = never reload).
     model_reload_interval_s: float = _f("MODEL_RELOAD_INTERVAL_S", 5.0)
+    # Number of scoring-worker replicas the stack runs (docker-compose `replicas`).
+    # Prometheus finds workers through Docker DNS, and a stopped container drops out
+    # of DNS, so without this a dead worker would vanish instead of showing as down.
+    expected_scoring_workers: int = _i("EXPECTED_SCORING_WORKERS", 2)
     enable_fault_lab: bool = _s("ENABLE_FAULT_LAB", "false").strip().lower() == "true"
 
     # Service fault injection (FR-07); runtime overrides are shared through Redis.
