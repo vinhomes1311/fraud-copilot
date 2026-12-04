@@ -136,9 +136,11 @@ async def test_risk_lead_analytics_lists_only_escalated_cases():
     previous_db = state.db
     state.db = database
     try:
-        await list_analytics_transactions(user=User("lead1", Role.RISK_LEAD), limit=10, offset=0)
+        result = await list_analytics_transactions(user=User("lead1", Role.RISK_LEAD), limit=10, offset=0)
     finally:
         state.db = previous_db
+    assert result["decision_breakdown"] == []
+    assert all("decision_count" not in query for _, query, _ in database.queries)
     transactions_query = database.queries[0][1]
     total_query = database.queries[1][1]
     for query in (transactions_query, total_query):
@@ -164,7 +166,7 @@ async def test_analytics_returns_latest_decisions_grouped_by_model_risk():
     state.db = database
     try:
         result = await list_analytics_transactions(
-            user=User("lead1", Role.RISK_LEAD), limit=10, offset=0
+            user=User("analyst1", Role.ANALYST), limit=10, offset=0
         )
     finally:
         state.db = previous_db
@@ -299,8 +301,9 @@ async def test_received_and_evidence_filters_reach_review_and_analytics_queries(
         assert "b.case_id IS NULL" in sql
 
 
+@pytest.mark.parametrize("role", [Role.ANALYST, Role.RISK_LEAD])
 @pytest.mark.asyncio
-async def test_dashboard_returns_case_metrics_without_system_monitoring_data():
+async def test_dashboard_returns_case_metrics_without_system_monitoring_data(role):
     class DashboardDatabase(FakeDatabase):
         async def rfetchrow(self, sql, *args):
             self.queries.append(("fetchrow", sql, args))
@@ -326,18 +329,22 @@ async def test_dashboard_returns_case_metrics_without_system_monitoring_data():
     previous_db = state.db
     state.db = database
     try:
-        result = await get_dashboard_analytics(user=User("analyst1", Role.ANALYST))
+        result = await get_dashboard_analytics(user=User("reviewer", role))
     finally:
         state.db = previous_db
 
     assert result["summary"]["total_scored"] == 100
-    assert result["decision_breakdown"][0]["decision_count"] == 3
     assert result["recent_cases"][0]["case_id"] == 1
     assert "signal_health" not in result
     assert "latency_p95_ms" not in result["summary"]
-    assert len(database.queries) == 3
-    decision_query = next(sql for kind, sql, _ in database.queries if kind == "fetch" and "decision_count" in sql)
-    assert "ORDER BY ca.created_at DESC, ca.id DESC" in decision_query
+    decision_queries = [sql for kind, sql, _ in database.queries if kind == "fetch" and "decision_count" in sql]
+    if role == Role.ANALYST:
+        assert result["decision_breakdown"][0]["decision_count"] == 3
+        decision_query, = decision_queries
+        assert "ORDER BY ca.created_at DESC, ca.id DESC" in decision_query
+    else:
+        assert result["decision_breakdown"] == []
+        assert decision_queries == []
     assert "s.scored_at >= now() - interval '60 minutes'" in database.summary_query
 
 

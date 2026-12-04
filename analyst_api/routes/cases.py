@@ -329,7 +329,7 @@ async def list_analytics_transactions(
     )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
-    decision_breakdown = await _decision_breakdown()
+    decision_breakdown = await _decision_breakdown() if user.role == Role.ANALYST else []
     return {
         "items": [dict(r) for r in rows],
         "limit": limit,
@@ -385,7 +385,7 @@ async def get_dashboard_analytics(
     user: User = Depends(any_reviewer),
 ):
     summary = await _operations_summary()
-    decision_breakdown = await _decision_breakdown()
+    decision_breakdown = await _decision_breakdown() if user.role == Role.ANALYST else []
     recent_cases = await state.db.rfetch(
         """SELECT c.case_id, c.txn_id, c.risk_level, c.status, c.created_at,
                   s.calibrated_prob,
@@ -727,6 +727,41 @@ async def update_manual_review_assessment(
         "risk_level": body.risk_level,
         "reason": reason,
     }
+
+
+@router.get("/brief-reviews")
+async def list_brief_reviews(
+    user: User = Depends(any_reviewer),
+    useful: bool = True,
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+):
+    """List saved ratings for a group, including ratings of earlier brief versions."""
+    row = await state.db.rfetchrow(
+        f"""WITH page AS (
+               SELECT case_id, generation, reviewer, note, updated_at
+               FROM brief_feedback
+               WHERE useful = $1
+               ORDER BY updated_at DESC, case_id DESC, generation, reviewer
+               LIMIT $2 OFFSET $3
+           )
+           SELECT count(*) FILTER (WHERE useful) AS useful_count,
+                  count(*) FILTER (WHERE NOT useful) AS not_useful_count,
+                  COALESCE((
+                      SELECT jsonb_agg(review ORDER BY review.reviewed_at DESC,
+                                       review.case_id DESC, review.brief_version, review.reviewer)
+                      FROM (
+                          SELECT c.case_id, c.run_number, c.txn_id, c.risk_level,
+                                 page.generation AS brief_version, page.reviewer, page.note,
+                                 page.updated_at AS reviewed_at,
+                                 COALESCE(page.generation = ({_RATEABLE_BRIEF_VERSION}), false) AS current_version
+                          FROM page
+                          JOIN cases c ON c.case_id = page.case_id
+                          LEFT JOIN case_briefs b ON b.case_id = page.case_id
+                      ) review
+                  ), '[]'::jsonb) AS items
+           FROM brief_feedback""", useful, limit, offset)
+    return dict(row)
 
 
 @router.get("/{case_id}")

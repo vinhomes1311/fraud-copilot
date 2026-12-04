@@ -26,6 +26,8 @@ const state = {
   manualReviewPollTimer: null,
   caseRequestId: 0,
   classificationRequestId: 0,
+  briefReviewsRequestId: 0,
+  briefReviewsUseful: true,
   selected: null,
   detailRouteActive: false,
   view: "dashboard",
@@ -221,6 +223,7 @@ function animateCurrentView() {
     review: ["#review-content", "#review-kpi-grid > .kpi-card, .section-heading, .queue-card"],
     analytics: ["#review-content", "#analytics-kpi-grid > .kpi-card, .section-heading, .queue-card, .decision-summary-card"],
     classifications: ["#classifications-content", ".section-heading, .queue-card"],
+    "brief-reviews": ["#brief-reviews-content", ".section-heading, .queue-card"],
     "manual-review": ["#manual-review-content", ".section-heading"],
     "fault-lab": ["#fault-lab-content", ".section-heading, .queue-card"],
     accounts: ["#accounts-content", ".section-heading, .queue-card"],
@@ -442,6 +445,7 @@ async function saveBriefFeedback(event, item, container) {
       mountBriefFeedback(container, item);
       container.querySelector("[data-edit-feedback]")?.focus();
     }
+    if (state.view === "brief-reviews") void loadBriefReviews();
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -987,7 +991,7 @@ function renderDashboard(data) {
   const navCount = $("#review-nav-count");
   navCount.textContent = formatter.format(reviewCount);
   navCount.classList.toggle("hidden", reviewCount === 0);
-  renderDecisionBreakdown(data.decision_breakdown || []);
+  if (state.user?.role === "analyst") renderDecisionBreakdown(data.decision_breakdown || []);
   if (state.user?.role === "risk_lead") void loadDrift(!$("#overview-drift .drift-summary"));
 
   const cases = data.recent_cases || [];
@@ -1137,7 +1141,9 @@ async function loadDashboard() {
     if (state.view === "dashboard") renderDashboard(data);
   } catch (error) {
     if (state.view === "dashboard") {
-      $("#dashboard-decision-breakdown").innerHTML = `<p class="dashboard-empty">Unable to load overview data: ${escapeHtml(error.message)}</p>`;
+      if (state.user?.role === "analyst") {
+        $("#dashboard-decision-breakdown").innerHTML = `<p class="dashboard-empty">Unable to load overview data: ${escapeHtml(error.message)}</p>`;
+      }
       showToast(error.message);
     }
   } finally {
@@ -1288,6 +1294,52 @@ async function loadClassifications() {
     showToast(error.message);
   }
 }
+async function loadBriefReviews() {
+  const requestId = ++state.briefReviewsRequestId;
+  const useful = state.briefReviewsUseful;
+  const offset = state.page * state.pageSize;
+  const body = $("#brief-reviews-body");
+  const count = $("#brief-reviews-count");
+  for (const [id, selected] of [["#brief-reviews-useful", useful], ["#brief-reviews-not-useful", !useful]]) {
+    $(id).classList.toggle("active", selected);
+    $(id).setAttribute("aria-pressed", String(selected));
+  }
+  $("#brief-reviews-prev").disabled = $("#brief-reviews-next").disabled = true;
+  body.innerHTML = `<tr><td colspan="6" class="loading">Loading reviews…</td></tr>`;
+  count.textContent = "Loading reviews…";
+  const params = new URLSearchParams({ useful: String(useful), limit: String(state.pageSize), offset: String(offset) });
+  const isCurrent = () => requestId === state.briefReviewsRequestId && state.view === "brief-reviews" && state.token;
+  try {
+    const { items, useful_count, not_useful_count } = await api(`/cases/brief-reviews?${params}`);
+    if (!isCurrent()) return;
+    $("#brief-reviews-useful-count").textContent = `(${useful_count.toLocaleString()})`;
+    $("#brief-reviews-not-useful-count").textContent = `(${not_useful_count.toLocaleString()})`;
+    state.total = useful ? useful_count : not_useful_count;
+    if (state.page > 0 && offset >= state.total) {
+      state.page = Math.max(0, Math.ceil(state.total / state.pageSize) - 1);
+      return loadBriefReviews();
+    }
+    body.innerHTML = items.length ? items.map((item) => {
+      const caseNumber = escapeHtml(item.run_number ?? item.case_id);
+      return `<tr>
+        <td><b class="case-id">#${caseNumber}</b><div class="txn">${escapeHtml(item.txn_id)}</div>
+          ${item.current_version ? "" : '<div class="txn">Previous brief version</div>'}</td>
+        <td><span class="risk risk-${escapeHtml(riskClass(item.risk_level))}">${escapeHtml(titleCase(item.risk_level))}</span></td>
+        <td>${escapeHtml(item.reviewer)}</td>
+        <td>${escapeHtml(formatLocalTime(item.reviewed_at))}</td>
+        <td class="brief-review-note">${escapeHtml(item.note || "—")}</td>
+        <td><button class="secondary-button" type="button" data-reviewed-case="${escapeHtml(item.case_id)}" aria-label="Open case #${caseNumber}">Open case</button></td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="6" class="empty">No ${useful ? "Useful" : "Not useful"} reviews yet.</td></tr>`;
+    count.textContent = items.length ? `${offset + 1}–${offset + items.length} of ${state.total.toLocaleString()} reviews` : "0 reviews";
+    renderPagination("#brief-reviews-page", "#brief-reviews-prev", "#brief-reviews-next");
+  } catch (error) {
+    if (!isCurrent()) return;
+    body.innerHTML = `<tr><td colspan="6" class="empty">Could not load brief reviews: ${escapeHtml(error.message)}</td></tr>`;
+    count.textContent = "Could not load reviews.";
+  }
+}
+
 function loadCurrentView({ forceMonitoring = true } = {}) {
   if (!state.token || !canOpenView(state.view)) return;
   if (state.view === "dashboard") return loadDashboard();
@@ -1296,6 +1348,7 @@ function loadCurrentView({ forceMonitoring = true } = {}) {
   if (state.view === "login-history") return loadLoginHistory();
   if (state.view === "audit-log") return loadAuditLog();
   if (state.view === "classifications") return loadClassifications();
+  if (state.view === "brief-reviews") return loadBriefReviews();
   if (state.view === "manual-review") return loadManualReview();
   if (state.view === "fault-lab") return renderFaultLabResult();
   return loadCases();
@@ -1305,6 +1358,7 @@ const VIEW_ROLES = {
   review: ["analyst", "risk_lead"],
   analytics: ["analyst", "risk_lead"],
   classifications: ["analyst", "risk_lead"],
+  "brief-reviews": ["analyst", "risk_lead"],
   "manual-review": ["analyst", "risk_lead"],
   "fault-lab": ["admin"],
   "admin-monitoring": ["admin"],
@@ -1326,6 +1380,7 @@ function setView(view) {
   const adminMonitoring = view === "admin-monitoring";
   const analytics = view === "analytics";
   const classifications = view === "classifications";
+  const briefReviews = view === "brief-reviews";
   const manualReview = view === "manual-review";
   const faultLab = view === "fault-lab";
   const accounts = view === "accounts";
@@ -1345,6 +1400,7 @@ function setView(view) {
   $("#review-nav").classList.toggle("active", view === "review");
   $("#analytics-nav").classList.toggle("active", analytics);
   $("#classifications-nav").classList.toggle("active", classifications);
+  $("#brief-reviews-nav").classList.toggle("active", briefReviews);
   $("#manual-review-nav").classList.toggle("active", manualReview);
   $("#fault-lab-nav").classList.toggle("active", faultLab);
   const pageTitles = {
@@ -1352,6 +1408,7 @@ function setView(view) {
     review: "Review Queue",
     analytics: "Risk Analytics",
     classifications: "Decision History",
+    "brief-reviews": "Brief Reviews",
     "manual-review": "Manual Review",
     "fault-lab": "Fault Injection",
     "admin-monitoring": "System Monitoring",
@@ -1370,6 +1427,7 @@ function setView(view) {
   $("#audit-log-content").classList.toggle("hidden", !auditLog);
   $("#review-content").classList.toggle("hidden", !["review", "analytics"].includes(view));
   $("#classifications-content").classList.toggle("hidden", !classifications);
+  $("#brief-reviews-content").classList.toggle("hidden", !briefReviews);
   $("#manual-review-content").classList.toggle("hidden", !manualReview);
   $("#fault-lab-content").classList.toggle("hidden", !faultLab);
   if (manualReview) renderManualReview();
@@ -1986,7 +2044,7 @@ function applySimulatorState(simulator, broadcast = true) {
   if (state.simulatorError && state.simulatorError !== state.simulatorSyncError) {
     state.simulatorSyncError = state.simulatorError;
   }
-  if (offsetChanged && sampledAt - state.lastSimulatorViewRefresh >= 3000) {
+  if (offsetChanged && state.view !== "brief-reviews" && sampledAt - state.lastSimulatorViewRefresh >= 3000) {
     state.lastSimulatorViewRefresh = sampledAt;
     void loadCurrentView({ forceMonitoring: false });
   }
@@ -2032,10 +2090,21 @@ async function openDetail(caseId, editDecision = false) {
     const reclassifying = editDecision && hasPreviousOutcome &&
       ["CONFIRMED_FRAUD", "DISMISSED"].includes(item.status);
     const decisionLocked = terminal && !reclassifying;
+    const analystReview = state.user?.role === "analyst";
+    const canEscalate = analystReview && !reclassifying && !decisionLocked;
+    const canReturn = state.user?.role === "risk_lead" && item.status === "ESCALATED";
+    const moreInfoAction = analystReview ? "NEEDS_MORE_INFO" : canReturn ? "RETURN" : "";
     const actionHistory = (item.actions || []).map((action) =>
       `<li><b>${escapeHtml(decisionLabel(action.action))}</b><span>${escapeHtml(action.actor)} · ${new Date(action.created_at).toLocaleString("vi-VN")}</span>${action.note ? `<p>${escapeHtml(action.note)}</p>` : ""}</li>`
     ).join("");
-    const actionButtons = `<button class="decision-fraud" data-action="CONFIRMED_FRAUD">Confirm fraud</button><button class="decision-dismiss" data-action="DISMISSED">Dismiss / safe</button><button class="decision-evidence" data-action="INSUFFICIENT_EVIDENCE">Insufficient evidence</button>${reclassifying ? "" : `<button class="decision-escalate" data-action="ESCALATE">Escalate to Risk Lead</button><button class="decision-more" data-action="NEEDS_MORE_INFO">Need more info</button><button class="decision-note" data-action="NOTE">Save note</button>`}`;
+    const actionButtons = `
+      <button class="decision-fraud" data-action="CONFIRMED_FRAUD">Confirm fraud</button>
+      <button class="decision-dismiss" data-action="DISMISSED">Dismiss / safe</button>
+      <button class="decision-evidence" data-action="INSUFFICIENT_EVIDENCE">Insufficient evidence</button>
+      ${canEscalate ? '<button class="decision-escalate" data-action="ESCALATE">Escalate to Risk Lead</button>' : ""}
+      ${reclassifying ? "" : `
+        ${moreInfoAction ? `<button class="decision-more" data-action="${moreInfoAction}">Need more info</button>` : ""}
+        <button class="decision-note" data-action="NOTE">Save note</button>`}`;
     const decisionSection = decisionLocked
       ? `<p class="decision-locked">This case already has a final outcome.</p>`
       : `${reclassifying ? `<p class="section-note reclassification-note">Revising this decision appends a new entry to the audit history.</p>` : ""}<label class="decision-note-label" for="decision-note">Review note <span>(optional)</span></label><textarea id="decision-note" maxlength="2000" placeholder="Add investigation notes or handoff context..."></textarea><div class="decision-actions">${actionButtons}</div>`;
@@ -2053,8 +2122,8 @@ async function openDetail(caseId, editDecision = false) {
           <section class="case-evidence-card risk-signals-card">${window.RiskReview.renderSignals(item)}</section>
           <section class="case-evidence-card decision-card">
             <div class="detail-section decision-section">
-              <h4>${reclassifying ? "Re-evaluate decision" : "Analyst decision / action"}</h4>
-              <p class="section-note">Record the review outcome or send this case to a Risk Lead. Decisions are audited in case history; no payment or account blocking integration is connected.</p>
+              <h4>${reclassifying ? "Re-evaluate decision" : analystReview ? "Analyst decision / action" : "Review decision / action"}</h4>
+              <p class="section-note">Record the review outcome${canEscalate ? " or send this case to a Risk Lead" : ""}. Decisions are audited in case history. Payment or account blocking requires a separate action.</p>
               ${decisionSection}
             </div>
             ${actionHistory ? `<div class="detail-section decision-history-section"><h4>Decision history</h4><ul class="decision-history">${actionHistory}</ul></div>` : ""}
@@ -2081,20 +2150,27 @@ async function openDetail(caseId, editDecision = false) {
 async function actOnCase(action) {
   const note = $("#decision-note")?.value.trim() || "";
   try {
+    const casePath = `/cases/${state.selected.case_id}`;
     const previousOutcome = (state.selected.actions || []).some((entry) =>
       entry.action.startsWith("OUTCOME_")
     );
     if (OUTCOME_ACTIONS.includes(action)) {
-      await api(`/cases/${state.selected.case_id}/outcome`, {
+      await api(`${casePath}/outcome`, {
         method: "PUT",
         body: JSON.stringify({ outcome: action, note: note || null }),
+      });
+    } else if (action === "RETURN") {
+      await api(`${casePath}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ decision: action, note: note || null }),
       });
     } else {
       if (action === "NOTE" && !note) {
         showToast("Nhập nội dung ghi chú trước khi lưu");
         return;
       }
-      await api(`/cases/${state.selected.case_id}/actions`, {
+      const endpoint = action === "NOTE" && state.user?.role === "risk_lead" ? "notes" : "actions";
+      await api(`${casePath}/${endpoint}`, {
         method: "POST",
         body: JSON.stringify({ action, note: note || null }),
       });
@@ -2105,6 +2181,7 @@ async function actOnCase(action) {
       INSUFFICIENT_EVIDENCE: "Đã ghi nhận chưa đủ bằng chứng",
       ESCALATE: "Đã chuyển case lên Risk Lead",
       NEEDS_MORE_INFO: "Đã đánh dấu cần bổ sung thông tin",
+      RETURN: "Đã trả case về Analyst để bổ sung thông tin",
       NOTE: "Đã lưu ghi chú",
     };
     showToast(previousOutcome && OUTCOME_ACTIONS.includes(action)
@@ -2268,6 +2345,7 @@ function logout() {
   localStorage.removeItem(SESSION_TOKEN_KEY);
   state.token = null;
   state.user = null;
+  $("#dashboard-decision-breakdown").innerHTML = "";
   state.faultLabEnabled = false;
   state.faultLabResult = null;
   state.faultLabError = "";
@@ -2277,6 +2355,9 @@ function logout() {
   state.manualReviewTotal = 0;
   state.manualReviewHistoryTotal = 0;
   state.manualReviewTab = "pending";
+  state.briefReviewsUseful = true;
+  $("#brief-reviews-body").innerHTML = "";
+  $("#brief-reviews-useful-count").textContent = $("#brief-reviews-not-useful-count").textContent = "";
   $("#manual-review-nav-count").classList.add("hidden");
   $("#fault-lab-nav").classList.add("hidden");
   $("#fault-injection-controls").classList.add("hidden");
@@ -2329,6 +2410,27 @@ for (const id of ["dashboard-review-link", "dashboard-view-all", "review-nav"]) 
 }
 $("#analytics-nav").addEventListener("click", () => setView("analytics"));
 $("#classifications-nav").addEventListener("click", () => setView("classifications"));
+$("#brief-reviews-nav").addEventListener("click", () => setView("brief-reviews"));
+for (const [id, useful] of [["#brief-reviews-useful", true], ["#brief-reviews-not-useful", false]]) {
+  $(id).addEventListener("click", () => {
+    if (state.briefReviewsUseful === useful) return;
+    state.briefReviewsUseful = useful;
+    state.page = 0;
+    return loadBriefReviews();
+  });
+}
+$("#brief-reviews-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-reviewed-case]");
+  if (button) return openDetail(button.dataset.reviewedCase);
+});
+$("#brief-reviews-prev").addEventListener("click", () => {
+  state.page -= 1;
+  return loadBriefReviews();
+});
+$("#brief-reviews-next").addEventListener("click", () => {
+  state.page += 1;
+  return loadBriefReviews();
+});
 $("#manual-review-nav").addEventListener("click", () => setView("manual-review"));
 $("#manual-review-pending-tab").addEventListener("click", () => {
   state.manualReviewTab = "pending";

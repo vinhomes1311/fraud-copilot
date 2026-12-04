@@ -1138,6 +1138,7 @@ tbody tr:hover { background: #fff8f9; }
 .brief-feedback-form, .brief-feedback-saved { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .brief-feedback-saved > [role="status"] { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .brief-feedback-note { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.brief-review-note { min-width: 180px; max-width: 420px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .brief-feedback-form fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .brief-feedback-form legend { font-weight: 600; font-size: 13px; padding: 0; }
 .brief-feedback-options, .brief-feedback-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0; }
