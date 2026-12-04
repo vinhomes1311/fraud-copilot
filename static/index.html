@@ -270,7 +270,7 @@
             </section>
             <section class="queue-card fault-lab-card">
               <div class="fault-injection-heading">
-                <div><h4>Invalid transaction data</h4><p>Send a malformed transaction to test validation and manual fallback.</p></div>
+                <div><h4>Invalid transaction data</h4><p>Send a malformed transaction to test validation and manual fallback, or a labelled one to test label-leakage protection.</p></div>
                 <span class="fault-injection-badge">DATA</span>
               </div>
               <label for="fault-lab-kind">Fault type</label>
@@ -278,6 +278,7 @@
                 <option value="missing">Missing required field</option>
                 <option value="type">Incorrect data type</option>
                 <option value="invalid">Invalid value</option>
+                <option value="leak">Label leakage (is_fraud in payload)</option>
                 <option value="advanced">Custom JSON payload</option>
               </select>
               <div id="fault-lab-missing-options" class="fault-lab-options hidden">
@@ -306,6 +307,14 @@
                   <option value="lat">Out-of-range lat (999)</option>
                   <option value="long">Out-of-range long (999)</option>
                 </select>
+              </div>
+              <div id="fault-lab-leak-options" class="fault-lab-options hidden">
+                <label for="fault-lab-leak-value">Leaked ground-truth label</label>
+                <select id="fault-lab-leak-value" class="fault-lab-select">
+                  <option value="1">is_fraud = 1 (fraud)</option>
+                  <option value="0">is_fraud = 0 (legitimate)</option>
+                </select>
+                <p class="muted">A valid transaction that also carries its true label. The API must strip the label before scoring, so the model probability does not depend on it.</p>
               </div>
               <div id="fault-lab-advanced-options" class="fault-lab-options hidden">
                 <label for="fault-lab-json">Transaction payload (JSON)</label>

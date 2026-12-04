@@ -158,6 +158,51 @@ def _lineage(tmp_path, baseline, version="xgb-test"):
     return path
 
 
+def test_coverage_uses_the_middle_of_the_window_so_stray_timestamps_do_not_count():
+    start = datetime(2020, 6, 21, tzinfo=timezone.utc)
+    replay = [start + timedelta(minutes=i) for i in range(300)]          # 5 hours
+    strays = [datetime(2026, 1, 15, tzinfo=timezone.utc)] * 5           # manual tests
+    assert drift.coverage_hours(replay) == pytest.approx(4.48, abs=0.05)
+    assert drift.coverage_hours(replay + strays + [None]) < 6
+    assert drift.coverage_hours([None]) is None
+    two_days = [start + timedelta(minutes=10 * i) for i in range(300)]  # 50 hours
+    assert drift.coverage_hours(two_days) >= drift.MIN_COVERAGE_HOURS
+
+
+def test_short_time_window_is_not_reported_as_drift_but_keeps_psi():
+    # Replay starts at midnight: the first rows all fall in a few night hours.
+    baseline = _baseline()
+    rows = [dict(row, transaction_hour=1.0) for row in _reference(n=500, seed=3).to_dict("records")]
+    scores = [0.001] * len(rows)
+    short = drift.evaluate_drift(baseline, rows, scores, window_hours=4.0)
+    hour = next(item for item in short["features"] if item["feature"] == "transaction_hour")
+    assert short["overall_status"] == "insufficient_data"
+    assert hour["status"] == "insufficient_data" and hour["psi"] > drift.MODERATE_MAX
+    assert short["coverage"] == {"hours": 4.0, "min_hours": drift.MIN_COVERAGE_HOURS, "sufficient": False}
+
+    full_day = drift.evaluate_drift(baseline, rows, scores, window_hours=30.0)
+    assert full_day["overall_status"] == "significant"
+    assert full_day["coverage"]["sufficient"] is True
+
+
+def test_report_measures_coverage_from_transaction_time():
+    baseline = _baseline()
+    live = _reference(n=600, seed=5)
+    start = datetime(2020, 6, 21, tzinfo=timezone.utc)
+    rows = _rows(live)
+    for i, row in enumerate(rows):
+        row["txn_time"] = start + timedelta(seconds=20 * i)   # 600 rows over ~3.3 hours
+    report = monitoring.build_report({"model_version": "xgb-test", "drift_baseline": baseline}, rows)
+    assert report["coverage"]["sufficient"] is False
+    assert report["overall_status"] == "insufficient_data"
+
+    for i, row in enumerate(rows):
+        row["txn_time"] = start + timedelta(minutes=5 * i)    # ~50 hours
+    report = monitoring.build_report({"model_version": "xgb-test", "drift_baseline": baseline}, rows)
+    assert report["coverage"]["sufficient"] is True
+    assert report["overall_status"] != "insufficient_data"   # judged now (scores are all 0.001)
+
+
 def _rows(frame, version="xgb-test", unscored=0):
     now = datetime(2026, 11, 21, tzinfo=timezone.utc)
     rows = [{"status": "SCORED", "features": rec, "calibrated_prob": 0.001, "risk_level": "LOW",

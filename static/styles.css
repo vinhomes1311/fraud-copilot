@@ -3254,6 +3254,8 @@ body { background: #fff7f8; }
 .manual-review-actions label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .manual-review-actions select, .manual-review-actions input { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: #fff; }
 .manual-fallback-message { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text); }
+.drift-coverage-note { margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid var(--muted); border-radius: 6px; color: var(--text); background: color-mix(in srgb, var(--muted) 10%, transparent); font-size: 13px; }
+.label-leak-message { margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--green); border-radius: 6px; color: var(--text); background: color-mix(in srgb, var(--green) 10%, transparent); }
 .manual-validation-section { border-left: 3px solid var(--red); padding: 12px; background: #fff8f8; }
 .manual-validation-section ul { margin: 8px 0 0; padding-left: 20px; color: var(--red); }
 @media (max-width: 760px) {

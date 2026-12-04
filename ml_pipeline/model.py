@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -293,8 +294,15 @@ def save_artifact(artifact: dict[str, Any], path: str | Path, source_files: list
         "source_sha256": _hash_files(source_files or []),
     }
     artifact = {**artifact, "lineage": lineage}
-    joblib.dump(artifact, destination)
-    destination.with_suffix(".json").write_text(json.dumps(lineage, indent=2), encoding="utf-8")
+    # Write to a temporary file and rename: running scoring workers reload the
+    # model when the file changes and must never see a half-written artifact.
+    temporary = destination.with_name(destination.name + ".tmp")
+    joblib.dump(artifact, temporary)
+    os.replace(temporary, destination)
+    lineage_file = destination.with_suffix(".json")
+    temporary = lineage_file.with_name(lineage_file.name + ".tmp")
+    temporary.write_text(json.dumps(lineage, indent=2), encoding="utf-8")
+    os.replace(temporary, lineage_file)
 
 
 def load_artifact(path: str | Path) -> dict[str, Any]:

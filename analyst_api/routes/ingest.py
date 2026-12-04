@@ -80,13 +80,20 @@ async def ingest_fault_lab_transaction(request: Request):
         raise HTTPException(400, "Request body must be valid JSON.")
     if not isinstance(body, dict):
         raise HTTPException(400, "Request body must be a JSON object.")
-    if "is_fraud" in body:
-        body.pop("is_fraud")
+    # Label leakage test: the API must strip the ground-truth label before the job
+    # reaches scoring. The response says so, letting the demo show the label never
+    # reached the model.
+    label_leak = "is_fraud" in body
+    leaked_label = body.pop("is_fraud", None)
+    if label_leak:
         LABEL_LEAK_DROPPED.inc()
 
     txn_id = f"fault-lab-{uuid4().hex}"
     body["trans_num"] = txn_id
-    return await _enqueue_transaction(body, request.headers.get("x-request-id"))
+    queued = await _enqueue_transaction(body, request.headers.get("x-request-id"))
+    if label_leak and isinstance(queued, dict):
+        queued = {**queued, "label_leak_dropped": True, "leaked_label": leaked_label}
+    return queued
 
 
 @router.get("/transactions/{txn_id}/result", dependencies=[Depends(simulator_or_reviewer)])

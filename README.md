@@ -78,6 +78,14 @@ Pipeline mặc định dùng CPU, tạo processed data và cập nhật model ar
 Dataset và artifact sinh ra không được commit. Chi tiết cấu hình, đánh giá
 artifact và so sánh model nằm trong [ml_pipeline/](ml_pipeline/).
 
+**Thay model không cần khởi động lại.** Scoring worker kiểm tra
+`data/models/fraud_xgboost.joblib` mỗi `MODEL_RELOAD_INTERVAL_S` giây (mặc định 5) và tự nạp
+model mới khi file đổi; log ghi `model_reloaded` kèm version cũ/mới. Pipeline ghi file tạm
+rồi đổi tên nên worker không đọc phải file dở dang; nếu file mới hỏng (ví dụ đang chép dở),
+worker giữ model cũ và thử lại ở lần kiểm tra sau. Panel drift tự đọc baseline mới từ
+`fraud_xgboost.json`. Ngưỡng phân luồng nằm trong DB, nên sau khi đổi model hãy cập nhật ngưỡng
+theo `recommended_triage` của model mới trong màn Admin (có hiệu lực sau tối đa 30 giây).
+
 ## Chạy nhanh bằng Docker
 
 Từ thư mục gốc repository, sao chép `.env.example` nếu chưa có `.env`, rồi
@@ -105,10 +113,15 @@ API. Ca kiểm tra dùng model có sẵn và chạy được khi chưa tải d�
 docker compose exec -T analyst-api python -m simulator.submission_smoke
 ```
 
-Bất kỳ tài khoản đã đăng nhập nào cũng có mục **Fault Injection** để mô phỏng
+Tài khoản Admin có mục **Fault Injection** để mô phỏng
 dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
 ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
 lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
+
+Loại lỗi **Label leakage** gửi một giao dịch hợp lệ kèm nhãn thật `is_fraud` (0 hoặc 1).
+API phải bỏ nhãn trước khi đưa job vào hàng đợi: kết quả hiển thị thông báo "Label
+leakage blocked", xác suất model của giao dịch, và counter `fraud_label_leak_dropped_total`
+tăng 1. Gửi cùng giao dịch với `is_fraud = 1` và `is_fraud = 0` để thấy xác suất không đổi.
 
 Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
 điều khiển. Trạng thái,
@@ -419,6 +432,7 @@ PostgreSQL bằng secret manager hoặc environment injection.
 | `LLM_CONCURRENCY`, `LLM_JOB_TIMEOUT_S`, `LLM_MAX_ATTEMPTS` | Giới hạn xử lý brief |
 | `FAULT_INJECTION_ENABLED`, `ML_FAULT_RATE`, `ML_FAULT_LATENCY_MS` | Cấu hình mô phỏng lỗi ML |
 | `DRIFT_MONITOR_INTERVAL_S` | Chu kỳ cập nhật drift |
+| `MODEL_RELOAD_INTERVAL_S` | Chu kỳ worker kiểm tra file model để tự nạp lại (0 = tắt) |
 
 Giá trị mặc định và các tùy chọn khác xem [`.env.example`](.env.example).
 
@@ -450,7 +464,13 @@ review kỳ vọng. Các trường lịch (tháng, ngày, thứ, cuối tuần) 
 
 - `GET /api/v1/monitoring/drift?window=5000` (Admin) so sánh
   `window` kết quả scoring mới nhất với baseline bằng PSI:
-  `< 0.10` ổn định, `0.10–0.25` lệch vừa, `≥ 0.25` lệch đáng kể (cần ≥ 200 dòng).
+  `< 0.10` ổn định, `0.10–0.25` lệch vừa, `≥ 0.25` lệch đáng kể (cần ≥ 200 dòng
+  **và** cửa sổ phủ ≥ 24 giờ thời gian giao dịch). Baseline trải đủ 24 giờ, nên vài giờ đầu
+  của một lần replay (bắt đầu lúc nửa đêm) luôn lệch mạnh ở giờ giao dịch và category dù dữ
+  liệu không đổi: 2.000 giao dịch đầu chỉ phủ vài giờ đêm và cho PSI giờ ≈ 2,5. Độ phủ tính
+  giữa phân vị 5% và 95% của `txn_time` để vài giao dịch thử tay không kéo giãn nó; khi chưa
+  đủ, response trả `coverage.sufficient = false`, mọi trạng thái là `insufficient_data` và
+  giao diện ghi rõ cửa sổ mới phủ bao nhiêu giờ.
   Phân bố score và tỉ lệ review chỉ dùng các dòng của đúng `model_version` đó.
   Response có thêm chất lượng dữ liệu: tỉ lệ unscored và lỗi theo trường.
 - Admin **System Monitoring** có panel *Data & Score Drift* (làm mới mỗi phút).
