@@ -9,12 +9,178 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 > API online, Ollama và stub. Scoring Worker dùng artifact XGBoost có sẵn trong repo.
 > Để chấm và trải nghiệm dự án, bắt đầu với [chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker).
 
+## Chạy nhanh bằng Docker
+
+Hướng dẫn này dùng để cài và chạy demo trên máy cá nhân. Docker Compose cài
+các dịch vụ và dependency Python trong container. Model XGBoost đã có trong repo.
+
+### 1. Cài Git và Docker
+
+- Cài Git theo hệ điều hành, rồi mở terminal mới. [Tải Git](https://git-scm.com/install/)
+- Tải và chạy bộ cài Docker Desktop, sau đó mở Docker Desktop và chờ Docker Engine
+  khởi động. Docker Desktop đã có Docker Compose. [Cài Docker Desktop](https://docs.docker.com/get-docker/desktop/)
+- Trên Windows, chọn WSL 2 nếu bộ cài hỏi backend. Nếu máy chưa có WSL, chạy
+  `wsl --install` trong PowerShell mở với quyền quản trị rồi khởi động lại máy.
+  [Cài WSL](https://learn.microsoft.com/en-us/windows/wsl/install)
+
+Mở terminal và chạy các lệnh kiểm tra sau.
+
+```sh
+git --version
+docker version
+docker compose version
+```
+
+`docker version` cần hiển thị cả phần **Client** và **Server**.
+
+### 2. Tải mã nguồn
+
+Dùng các lệnh sau để tải mã nguồn vào thư mục hiện tại và mở thư mục dự án.
+
+```sh
+git clone https://github.com/vinhomes1311/fraud-copilot.git
+cd fraud-copilot
+```
+
+Nếu đã clone repo, mở terminal trong thư mục `fraud-copilot`. Chạy các lệnh
+còn lại từ thư mục này.
+
+### 3. Tạo tệp `.env` và chọn chế độ LLM
+
+Trên Windows, tạo `.env` từ tệp mẫu bằng PowerShell.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Trên macOS hoặc Linux, dùng lệnh sau trong terminal.
+
+```sh
+[ -f .env ] || cp .env.example .env
+```
+
+Mở `.env` trong trình soạn thảo và chọn chế độ phù hợp.
+
+- **Demo với LLM giả lập.** Đổi `LLM_PROVIDER=api` thành `LLM_PROVIDER=stub` và
+  để trống `LLM_API_KEY`. Scoring vẫn dùng model XGBoost có sẵn.
+- **Dùng Claude Haiku.** Giữ `LLM_PROVIDER=api` và điền API key vào `LLM_API_KEY`
+  trong `.env`. Tạo brief có thể phát sinh phí API. [Cách tạo API key](https://platform.claude.com/docs/en/get-api-key)
+
+### 4. Chuẩn bị dữ liệu replay (tùy chọn)
+
+Để phát lại giao dịch trên dashboard, tải và giải nén bộ dữ liệu Sparkov.
+[Tải dataset trên Kaggle](https://www.kaggle.com/datasets/kartik2112/fraud-detection)
+
+- Đặt `fraudTest.csv` vào `data/fraudTest.csv` để phát lại giao dịch.
+- Đặt `fraudTrain.csv` vào `data/fraudTrain.csv` để nạp lịch sử thẻ trước khi phát lại.
+
+Bạn có thể bỏ qua bước này và thử bằng giao dịch tổng hợp ở bước 7.
+
+### 5. Khởi động và kiểm tra
+
+```sh
+docker compose up --build -d
+docker compose ps
+```
+
+Lần đầu Docker cần tải và build image. Khi `analyst-api` báo `healthy`, mở
+<http://localhost:8080/healthz> trong trình duyệt và kiểm tra phản hồi `{"status":"ok"}`.
+
+### 6. Đăng nhập dashboard
+
+Mở <http://localhost:8080/> trên máy chạy Docker và đăng nhập bằng tài khoản demo.
+Dùng `analyst1` để xem **Review Queue** hoặc `admin` để mở **System Monitoring**.
+
+| Username | Password | Role |
+|---|---|---|
+| `analyst1` | `analyst123` | Analyst |
+| `analyst2` | `analyst123` | Analyst |
+| `lead1` | `lead123` | Risk Lead |
+| `admin` | `admin123` | Admin |
+
+Các thành viên trong cùng mạng có thể dùng `http://<IP-máy-host>:8080` nếu firewall
+cho phép. Nếu triển khai trên máy chủ public, chia sẻ URL của máy chủ.
+
+### 7. Gửi giao dịch thử
+
+Lệnh dưới đây gửi 30 giao dịch tổng hợp. Mở **Review Queue** bằng tài khoản
+analyst để xem kết quả.
+
+```sh
+docker compose --profile sim run --build --rm simulator python -m simulator.replay --url http://nginx --tps 10 --limit 30
+```
+
+Nếu đã chuẩn bị CSV, đăng nhập bằng `admin` để điều khiển replay ở **System Monitoring**,
+trong panel **Cases per Second**. Lệnh sau phát lại `fraudTrain.csv` trực tiếp từ terminal.
+
+```sh
+docker compose --profile sim run --build --rm simulator python -m simulator.replay --url http://nginx --csv /data/fraudTrain.csv --tps 10 --limit 300 --labels /data/labels.csv
+```
+
+Nếu đã cấu hình Claude Haiku, dùng lệnh sau để kiểm tra scoring và brief từ API.
+Lệnh in mã giao dịch để tìm trong **Review Queue** và có thể tính phí API.
+
+```sh
+docker compose exec -T analyst-api python -m simulator.submission_smoke
+```
+
+### Thử Fault Injection và simulator trên dashboard
+
+Tài khoản Admin có mục **Fault Injection** để mô phỏng
+dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
+ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
+lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
+
+Loại lỗi **Label leakage** gửi một giao dịch hợp lệ kèm nhãn thật `is_fraud` (0 hoặc 1).
+API phải bỏ nhãn trước khi đưa job vào hàng đợi: kết quả hiển thị thông báo "Label
+leakage blocked", xác suất model của giao dịch, và counter `fraud_label_leak_dropped_total`
+tăng 1. Gửi cùng giao dịch với `is_fraud = 1` và `is_fraud = 0` để thấy xác suất không đổi.
+
+Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
+điều khiển. Trạng thái,
+tiến độ và tốc độ được lưu dùng chung trên server nên các tab dashboard đồng bộ với nhau; dừng ở một tab
+sẽ dừng ở các tab còn lại. Có thể chỉnh tốc độ từ 1 đến 1.000 giao dịch/giây; tốc độ mới có hiệu lực từ
+lượt gửi tiếp theo. Đây là tốc độ phát yêu cầu mục tiêu, tốc độ xử lý thực tế còn phụ thuộc tài nguyên
+hệ thống. Đóng tab không tự dừng simulator; dùng nút **Dừng simulator** để dừng hoặc chạy lại.
+Video chó truy vết nằm cạnh nút simulator và chỉ phát khi simulator hoạt động. Review queue hiển thị cả LOW,
+nhưng chỉ MEDIUM/HIGH được tạo brief. Mục Analytics chỉ hiển thị MEDIUM/HIGH,
+được sắp xếp theo xác suất giảm dần; chọn một dòng để xem chi tiết và brief nếu
+có.
+
+### Xem log và dừng ứng dụng
+
+Theo dõi log của API và hai worker. Nhấn `Ctrl+C` để thoát màn hình log.
+
+```bash
+docker compose logs -f analyst-api scoring-worker llm-worker
+```
+
+Dừng các container bằng lệnh sau.
+
+```bash
+docker compose down
+```
+
+Chỉ dùng tùy chọn `-v` khi muốn xóa các volume Docker của stack, gồm dữ liệu
+PostgreSQL, Redis và Prometheus.
+
+```bash
+docker compose down -v
+```
+
+### Cổng mặc định
+
+| Thành phần | Cổng | Ghi chú |
+|---|---:|---|
+| Nginx / dashboard / API gateway | `8080` | Mở trên các giao diện mạng của máy host |
+| Analyst API, PostgreSQL, Redis, PgBouncer và Prometheus | Mạng Compose | Truy cập qua service name từ container |
+
 ## Mục lục
 
+- [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Kiến trúc](#kiến-trúc)
 - [Yêu cầu](#yêu-cầu)
 - [Thiết lập và train model](#thiết-lập-và-train-model)
-- [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Dùng LLM online qua API](#dùng-llm-online-qua-api)
 - [Dashboard](#dashboard)
 - [API](#api)
@@ -87,92 +253,6 @@ worker giữ model cũ và thử lại ở lần kiểm tra sau. Panel drift t�
 `fraud_xgboost.json`. Ngưỡng phân luồng nằm trong DB, nên sau khi đổi model hãy cập nhật ngưỡng
 theo `recommended_triage` của model mới trong màn Admin (có hiệu lực sau tối đa 30 giây).
 
-## Chạy nhanh bằng Docker
-
-Từ thư mục gốc repository, sao chép `.env.example` nếu chưa có `.env`, rồi
-điền Anthropic API key vào `LLM_API_KEY`. Cấu hình mẫu chạy Claude Haiku với
-playbook có sẵn. Để chạy web replay, đặt `fraudTest.csv` vào `data/`. Thêm
-`fraudTrain.csv` để nạp lịch sử giao dịch trước khi replay.
-
-```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-# Điền LLM_API_KEY trong .env trước khi khởi động.
-docker compose up --build -d
-docker compose ps
-Invoke-RestMethod http://localhost:8080/healthz
-```
-
-Mở dashboard tại <http://localhost:8080/> trên máy chạy Docker. Các thành viên
-trong cùng mạng có thể dùng `http://<IP-máy-host>:8080` nếu firewall cho phép.
-Nếu triển khai trên máy chủ public, chia sẻ URL của máy chủ.
-
-Để kiểm tra scoring và brief ngay,
-chạy ca tổng hợp sau. Lệnh in mã giao dịch để tìm trong Review Queue và có thể tính phí
-API. Ca kiểm tra dùng model có sẵn và chạy được khi chưa tải dữ liệu replay.
-
-```powershell
-docker compose exec -T analyst-api python -m simulator.submission_smoke
-```
-
-Tài khoản Admin có mục **Fault Injection** để mô phỏng
-dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
-ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
-lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
-
-Loại lỗi **Label leakage** gửi một giao dịch hợp lệ kèm nhãn thật `is_fraud` (0 hoặc 1).
-API phải bỏ nhãn trước khi đưa job vào hàng đợi: kết quả hiển thị thông báo "Label
-leakage blocked", xác suất model của giao dịch, và counter `fraud_label_leak_dropped_total`
-tăng 1. Gửi cùng giao dịch với `is_fraud = 1` và `is_fraud = 0` để thấy xác suất không đổi.
-
-Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
-điều khiển. Trạng thái,
-tiến độ và tốc độ được lưu dùng chung trên server nên các tab dashboard đồng bộ với nhau; dừng ở một tab
-sẽ dừng ở các tab còn lại. Có thể chỉnh tốc độ từ 1 đến 1.000 giao dịch/giây; tốc độ mới có hiệu lực từ
-lượt gửi tiếp theo. Đây là tốc độ phát yêu cầu mục tiêu, tốc độ xử lý thực tế còn phụ thuộc tài nguyên
-hệ thống. Đóng tab không tự dừng simulator; dùng nút **Dừng simulator** để dừng hoặc chạy lại.
-Video chó truy vết nằm cạnh nút simulator và chỉ phát khi simulator hoạt động. Review queue hiển thị cả LOW,
-nhưng chỉ MEDIUM/HIGH được tạo brief. Mục Analytics chỉ hiển thị MEDIUM/HIGH,
-được sắp xếp theo xác suất giảm dần; chọn một dòng để xem chi tiết và brief nếu
-có.
-
-Chạy simulator với dữ liệu tổng hợp:
-
-```bash
-docker compose --profile sim run --rm simulator --tps 10 --limit 300 --fault-rate 0.05
-```
-
-Chạy simulator với dataset có sẵn:
-
-```bash
-docker compose --profile sim run --rm simulator \
-  --csv /data/fraudTrain.csv --tps 10 --limit 300 --labels /data/labels.csv
-```
-
-Xem log:
-
-```bash
-docker compose logs -f analyst-api scoring-worker llm-worker
-```
-
-Dừng stack:
-
-```bash
-docker compose down
-```
-
-Xóa cả dữ liệu PostgreSQL local (không thể khôi phục):
-
-```bash
-docker compose down -v
-```
-
-### Cổng mặc định
-
-| Thành phần | Cổng | Ghi chú |
-|---|---:|---|
-| Nginx / dashboard / API gateway | `8080` | Mở trên các giao diện mạng của máy host |
-| Analyst API, PostgreSQL, Redis, PgBouncer và Prometheus | Mạng Compose | Truy cập qua service name từ container |
-
 ## Dùng LLM online qua API
 
 Brief của ca MEDIUM và HIGH dùng Haiku để chọn checklist. Ứng dụng kiểm tra
@@ -222,16 +302,8 @@ curl -s http://localhost:8080/api/v1/auth/login \
   -d "{\"username\":\"analyst1\",\"password\":\"analyst123\"}"
 ```
 
-Tài khoản demo:
+Xem [tài khoản demo](#6-đăng-nhập-dashboard) ở phần chạy nhanh.
 
-| Username | Password | Role |
-|---|---|---|
-| `analyst1` | `analyst123` | Analyst |
-| `analyst2` | `analyst123` | Analyst |
-| `lead1` | `lead123` | Risk Lead |
-| `admin` | `admin123` | Admin |
-
-Người dùng mới có thể đăng ký trực tiếp trên màn hình đăng nhập hoặc gọi
 Tự đăng ký công khai đã tắt. Admin tạo tài khoản, chọn role và đặt mật khẩu ban
 đầu trong mục **Accounts**; email là tùy chọn. Tài khoản cần được cấp qua kênh
 an toàn. Nếu bật SMTP, người dùng có email có thể tự đặt lại mật khẩu; Google
