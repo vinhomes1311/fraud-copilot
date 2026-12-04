@@ -151,6 +151,11 @@ class ManualCaseRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class ManualAssessmentUpdateRequest(BaseModel):
+    risk_level: RiskLevel
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class AssignmentRequest(BaseModel):
     assigned_to: str | None = Field(default=None, max_length=200)
 
@@ -633,6 +638,95 @@ async def list_manual_review_queue(
            WHERE uq.status = 'PENDING'
              AND NOT EXISTS (SELECT 1 FROM cases c WHERE c.txn_id = uq.txn_id)""")
     return {"items": [dict(row) for row in rows], "limit": limit, "offset": offset, "total": total}
+
+
+@router.get("/manual-review/history")
+async def list_manual_review_history(
+    user: User = Depends(any_reviewer),
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+):
+    rows = await state.db.rfetch(
+        """SELECT c.case_id, uq.txn_id, uq.reasons AS validation_errors, c.created_at,
+                  t.trace_id, t.payload_masked AS transaction, c.risk_level, c.status,
+                  c.updated_at, c.assigned_to, assessment.reason
+           FROM unscored_queue uq
+           JOIN cases c ON c.txn_id = uq.txn_id
+           JOIN transactions t ON t.txn_id = uq.txn_id
+           LEFT JOIN LATERAL (
+               SELECT detail->>'reason' AS reason
+               FROM audit_log
+               WHERE entity = 'case' AND entity_id = c.case_id::text
+                 AND event IN ('case.manual_created', 'case.manual_assessment_updated')
+               ORDER BY id DESC
+               LIMIT 1
+           ) assessment ON true
+           WHERE uq.status = 'CASE_CREATED'
+           ORDER BY c.updated_at DESC, c.case_id DESC
+           LIMIT $1 OFFSET $2""",
+        limit, offset)
+    total = await state.db.rfetchval(
+        """SELECT count(*)
+           FROM unscored_queue uq
+           JOIN cases c ON c.txn_id = uq.txn_id
+           WHERE uq.status = 'CASE_CREATED'""")
+    return {"items": [dict(row) for row in rows], "limit": limit, "offset": offset, "total": total}
+
+
+@router.put("/manual-review/history/{case_id}")
+async def update_manual_review_assessment(
+    case_id: int,
+    body: ManualAssessmentUpdateRequest,
+    request: Request,
+    user: User = Depends(require_roles(Role.ANALYST, Role.RISK_LEAD)),
+):
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(422, "Lý do đánh giá không được để trống")
+    trace_id = request.headers.get("x-request-id") or uuid4().hex
+    async with state.db.write_tx() as conn:
+        current = await conn.fetchrow(
+            """SELECT c.txn_id, c.risk_level, t.trace_id
+               FROM cases c
+               JOIN unscored_queue uq ON uq.txn_id = c.txn_id
+               JOIN transactions t ON t.txn_id = c.txn_id
+               WHERE c.case_id = $1 AND uq.status = 'CASE_CREATED'
+               FOR UPDATE OF c""",
+            case_id)
+        if current is None:
+            raise HTTPException(404, "Không tìm thấy đánh giá thủ công")
+        previous_risk_level = current["risk_level"]
+        await conn.execute(
+            "UPDATE cases SET risk_level=$2, updated_at=now() WHERE case_id=$1",
+            case_id, body.risk_level.value)
+        await write_audit(
+            conn, actor=user.username, event="case.manual_assessment_updated",
+            entity="case", entity_id=case_id,
+            detail={
+                "previous_risk_level": previous_risk_level,
+                "risk_level": body.risk_level.value,
+                "reason": reason,
+            },
+            trace_id=trace_id)
+
+    if previous_risk_level != body.risk_level.value:
+        if body.risk_level == RiskLevel.LOW:
+            await state.db.wexec("DELETE FROM case_briefs WHERE case_id=$1", case_id)
+        else:
+            await enqueue_brief(
+                case_id=case_id,
+                txn_id=current["txn_id"],
+                level=body.risk_level,
+                trace_id=current["trace_id"] or trace_id,
+                regenerate=True,
+                requested_by=user.username,
+            )
+    return {
+        "case_id": case_id,
+        "txn_id": current["txn_id"],
+        "risk_level": body.risk_level,
+        "reason": reason,
+    }
 
 
 @router.get("/{case_id}")

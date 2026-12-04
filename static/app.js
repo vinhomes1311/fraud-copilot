@@ -16,9 +16,12 @@ const state = {
   cases: [],
   classifications: [],
   manualReviewItems: [],
+  manualReviewHistoryItems: [],
   manualReviewDrafts: new Map(),
+  manualReviewTab: "pending",
   manualReviewPage: 0,
   manualReviewTotal: 0,
+  manualReviewHistoryTotal: 0,
   manualReviewRequestId: 0,
   manualReviewPollTimer: null,
   caseRequestId: 0,
@@ -69,6 +72,21 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => 
 const titleCase = (value) => String(value || "").replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 const riskClass = (risk) => String(risk || "").toLowerCase();
 const formatProbability = (value) => escapeHtml(window.RiskReview.probability(value));
+
+function renderValidationErrors(errors, emptyMessage = "No validation details were recorded.") {
+  if (!Array.isArray(errors) || errors.length === 0) {
+    return `<p class="muted">${escapeHtml(emptyMessage)}</p>`;
+  }
+  return `<ul class="validation-error-list">${errors.map((error) => {
+    const field = String(error?.field || "Data");
+    const message = String(error?.msg || "Invalid value");
+    if (field === "_system" && /scoring failed after retries/i.test(message)) {
+      const injected = /injected ML service failure/i.test(message);
+      return `<li class="system-validation-error"><b>Scoring service</b><span>Could not score this transaction after repeated attempts. It was sent to Manual Review.</span>${injected ? "<small>Fault Injection is simulating an ML service outage.</small>" : ""}</li>`;
+    }
+    return `<li><b>${escapeHtml(titleCase(field))}</b><span>${escapeHtml(message)}</span></li>`;
+  }).join("")}</ul>`;
+}
 
 function renderProbabilityBar(className, value) {
   const probability = window.RiskReview.probabilityValue(value);
@@ -1354,6 +1372,7 @@ function setView(view) {
   $("#classifications-content").classList.toggle("hidden", !classifications);
   $("#manual-review-content").classList.toggle("hidden", !manualReview);
   $("#fault-lab-content").classList.toggle("hidden", !faultLab);
+  if (manualReview) renderManualReview();
   const leadQueue = analytics && state.user?.role === "risk_lead";
   $("#queue-title").textContent = leadQueue
     ? "Escalated Cases"
@@ -1500,8 +1519,8 @@ function renderFaultLabResult() {
     ${result.label_leak_dropped
       ? `<p class="label-leak-message">Label leakage blocked: the API removed <code>is_fraud = ${escapeHtml(String(result.leaked_label))}</code> before queueing, so the model scored this transaction without it.</p>`
       : ""}
-    <b>Validation errors</b>
-    <pre>${escapeHtml(errors.length ? JSON.stringify(errors, null, 2) : "[]")}</pre>
+    <b>Scoring feedback</b>
+    ${renderValidationErrors(errors, "No scoring errors.")}
     ${result.status === "MANUAL_FALLBACK_UNSCORED"
       ? `<p class="manual-fallback-message">This transaction was routed to Manual Review. <button class="secondary-button" type="button" data-open-manual-review>Open Manual Review</button></p>`
       : ""}
@@ -1554,18 +1573,58 @@ async function saveFaultInjectionConfig(clear = false) {
   }
 }
 function renderManualReview() {
-  const items = state.manualReviewItems;
   const list = $("#manual-review-list");
+  const historyView = state.manualReviewTab === "history";
+  $("#manual-review-pending-tab").classList.toggle("active", !historyView);
+  $("#manual-review-history-tab").classList.toggle("active", historyView);
+  $("#manual-review-pending-tab").setAttribute("aria-selected", String(!historyView));
+  $("#manual-review-history-tab").setAttribute("aria-selected", String(historyView));
+  const items = historyView ? state.manualReviewHistoryItems : state.manualReviewItems;
+  const total = historyView ? state.manualReviewHistoryTotal : state.manualReviewTotal;
+  if (historyView) {
+    list.innerHTML = items.length ? items.map((item) => {
+      const received = item.created_at ? new Date(item.created_at).toLocaleString("vi-VN") : "—";
+      return `<article class="manual-review-item" data-manual-history-case="${escapeHtml(item.case_id)}">
+        <header><div><b>Case #${escapeHtml(item.case_id)} · ${escapeHtml(item.txn_id)}</b><small>Reviewed ${escapeHtml(received)} · Trace ${escapeHtml(item.trace_id || "—")}</small></div><span class="status status-${escapeHtml(String(item.status || "OPEN").toLowerCase())}">${escapeHtml(titleCase(item.status || "OPEN"))}</span></header>
+        <div class="manual-review-errors"><b>Scoring feedback</b>${renderValidationErrors(item.validation_errors)}</div>
+        <details><summary>Transaction data</summary><pre>${escapeHtml(JSON.stringify(item.transaction || {}, null, 2))}</pre></details>
+        <div class="manual-review-actions">
+          <label>Risk level
+            <select data-manual-history-risk>
+              <option value="LOW"${item.risk_level === "LOW" ? " selected" : ""}>Low</option><option value="MEDIUM"${item.risk_level === "MEDIUM" ? " selected" : ""}>Medium</option><option value="HIGH"${item.risk_level === "HIGH" ? " selected" : ""}>High</option>
+            </select>
+          </label>
+          <label>Review reason
+            <input data-manual-history-reason maxlength="2000" value="${escapeHtml(item.reason || "")}" placeholder="Explain your assessment" />
+          </label>
+          <div class="manual-history-actions"><button class="primary-button" type="button" data-update-manual-assessment>Save changes</button><button class="secondary-button" type="button" data-open-manual-case>Open case</button></div>
+        </div>
+      </article>`;
+    }).join("") : `<p class="muted">No manual assessments have been saved yet.</p>`;
+    list.querySelectorAll("[data-manual-history-case]").forEach((card) => {
+      const caseId = card.dataset.manualHistoryCase;
+      card.querySelector("[data-update-manual-assessment]").addEventListener("click", (event) =>
+        updateManualAssessment(caseId, event.currentTarget)
+      );
+      card.querySelector("[data-open-manual-case]").addEventListener("click", () => {
+        setView("review");
+        void openDetail(caseId);
+      });
+    });
+    const first = total ? state.manualReviewPage * state.pageSize + 1 : 0;
+    const last = Math.min((state.manualReviewPage + 1) * state.pageSize, total);
+    $("#manual-review-count").textContent = `${first}-${last} / ${total} reviewed`;
+    $("#manual-review-page").textContent = `${state.manualReviewPage + 1}`;
+    $("#manual-review-prev").disabled = state.manualReviewPage === 0;
+    $("#manual-review-next").disabled = last >= total;
+    return;
+  }
   list.innerHTML = items.length ? items.map((item) => {
-    const errors = Array.isArray(item.validation_errors) ? item.validation_errors : [];
-    const errorList = errors.length
-      ? `<ul>${errors.map((error) => `<li><b>${escapeHtml(error.field || "Data")}</b>: ${escapeHtml(error.msg || "Invalid value")}</li>`).join("")}</ul>`
-      : `<p class="muted">No validation details were recorded.</p>`;
     const transaction = JSON.stringify(item.transaction || {}, null, 2);
     const received = item.created_at ? new Date(item.created_at).toLocaleString("vi-VN") : "—";
     return `<article class="manual-review-item" data-manual-review-txn="${escapeHtml(item.txn_id)}">
       <header><div><b>${escapeHtml(item.txn_id)}</b><small>Received ${escapeHtml(received)} · Trace ${escapeHtml(item.trace_id || "—")}</small></div><span class="status status-open">Unscored</span></header>
-      <div class="manual-review-errors"><b>Validation errors</b>${errorList}</div>
+      <div class="manual-review-errors"><b>Scoring feedback</b>${renderValidationErrors(item.validation_errors)}</div>
       <details><summary>Transaction data</summary><pre>${escapeHtml(transaction)}</pre></details>
       <div class="manual-review-actions">
         <label>Risk level
@@ -1619,22 +1678,38 @@ function scheduleManualReviewRefresh() {
 async function loadManualReview() {
   const requestId = ++state.manualReviewRequestId;
   try {
+    const historyView = state.manualReviewTab === "history";
     const params = new URLSearchParams({
       limit: String(state.pageSize),
       offset: String(state.manualReviewPage * state.pageSize),
     });
-    const result = await api(`/cases/manual-review/queue?${params}`);
+    const result = await api(`/cases/manual-review/${historyView ? "history" : "queue"}?${params}`);
     if (requestId !== state.manualReviewRequestId) return;
-    const previousTotal = state.manualReviewTotal;
+    const previousTotal = historyView ? state.manualReviewHistoryTotal : state.manualReviewTotal;
+    const previousItems = historyView ? state.manualReviewHistoryItems : state.manualReviewItems;
     const itemsChanged = result.total !== previousTotal
-      || (result.items || []).length !== state.manualReviewItems.length
-      || (result.items || []).some((item, index) => item.txn_id !== state.manualReviewItems[index]?.txn_id);
-    state.manualReviewItems = result.items || [];
-    state.manualReviewTotal = Number(result.total) || 0;
-    const badge = $("#manual-review-nav-count");
-    badge.textContent = new Intl.NumberFormat("en-US").format(state.manualReviewTotal);
-    badge.classList.toggle("hidden", !state.manualReviewTotal);
-    if (state.view === "manual-review" && state.manualReviewPage > 0 && state.manualReviewTotal > previousTotal) {
+      || (result.items || []).length !== previousItems.length
+      || (result.items || []).some((item, index) => {
+        const previous = previousItems[index];
+        return item.txn_id !== previous?.txn_id
+          || (historyView && (item.case_id !== previous?.case_id
+            || item.risk_level !== previous?.risk_level
+            || item.reason !== previous?.reason
+            || item.status !== previous?.status
+            || item.updated_at !== previous?.updated_at));
+      });
+    if (historyView) {
+      state.manualReviewHistoryItems = result.items || [];
+      state.manualReviewHistoryTotal = Number(result.total) || 0;
+    } else {
+      state.manualReviewItems = result.items || [];
+      state.manualReviewTotal = Number(result.total) || 0;
+      const badge = $("#manual-review-nav-count");
+      badge.textContent = new Intl.NumberFormat("en-US").format(state.manualReviewTotal);
+      badge.classList.toggle("hidden", !state.manualReviewTotal);
+    }
+    const currentTotal = historyView ? state.manualReviewHistoryTotal : state.manualReviewTotal;
+    if (!historyView && state.view === "manual-review" && state.manualReviewPage > 0 && currentTotal > previousTotal) {
       state.manualReviewPage = 0;
       void loadManualReview();
       return;
@@ -1646,6 +1721,27 @@ async function loadManualReview() {
     $("#manual-review-list").innerHTML = `<p class="fault-lab-error">Could not load manual review queue: ${escapeHtml(error.message)}</p>`;
     showToast(error.message);
     scheduleManualReviewRefresh();
+  }
+}
+async function updateManualAssessment(caseId, button) {
+  const item = button.closest("[data-manual-history-case]");
+  const riskLevel = item.querySelector("[data-manual-history-risk]").value;
+  const reason = item.querySelector("[data-manual-history-reason]").value.trim();
+  if (!reason) {
+    showToast("Enter a review reason.");
+    return;
+  }
+  button.disabled = true;
+  try {
+    await api(`/cases/manual-review/history/${caseId}`, {
+      method: "PUT",
+      body: JSON.stringify({ risk_level: riskLevel, reason }),
+    });
+    showToast("Manual assessment updated.");
+    await loadManualReview();
+  } catch (error) {
+    showToast(error.message);
+    button.disabled = false;
   }
 }
 async function createManualReviewCase(txnId, button) {
@@ -1666,6 +1762,9 @@ async function createManualReviewCase(txnId, button) {
     state.manualReviewTotal = Math.max(0, state.manualReviewTotal - 1);
     $("#manual-review-nav-count").textContent = new Intl.NumberFormat("en-US").format(state.manualReviewTotal);
     $("#manual-review-nav-count").classList.toggle("hidden", !state.manualReviewTotal);
+    state.manualReviewTab = "history";
+    state.manualReviewPage = 0;
+    void loadManualReview();
     showToast("Review case created. Opening it for assessment.");
     setView("review");
     void openDetail(result.case_id);
@@ -1922,12 +2021,8 @@ async function openDetail(caseId, editDecision = false) {
       state.detailRouteActive = true;
     }
     const transaction = Object.entries(item.transaction || {}).map(([key, value]) => `<div class="data-field"><small>${escapeHtml(titleCase(key))}</small><b>${escapeHtml(value)}</b></div>`).join("");
-    const validationErrors = Array.isArray(item.validation_errors) ? item.validation_errors : [];
-    const validationErrorList = validationErrors.length
-      ? `<ul>${validationErrors.map((error) => `<li><b>${escapeHtml(error.field || "Data")}</b>: ${escapeHtml(error.msg || "Invalid value")}</li>`).join("")}</ul>`
-      : `<p>No validation details were recorded.</p>`;
     const validationSection = item.scoring_status !== "SCORED"
-      ? `<section class="detail-section manual-validation-section"><h4>Manual review · transaction was not scored</h4>${validationErrorList}</section>`
+      ? `<section class="detail-section manual-validation-section"><h4>Manual review · transaction was not scored</h4>${renderValidationErrors(item.validation_errors)}</section>`
       : "";
     $("#detail-title").textContent = `Case #${item.run_number ?? item.case_id}`;
     const terminal = ["CLOSED", "DISMISSED", "CONFIRMED_FRAUD", "CONFIRMED_SIMULATED"].includes(item.status);
@@ -2178,7 +2273,10 @@ function logout() {
   state.faultLabError = "";
   state.faultLabPreviewTxnId = null;
   state.manualReviewItems = [];
+  state.manualReviewHistoryItems = [];
   state.manualReviewTotal = 0;
+  state.manualReviewHistoryTotal = 0;
+  state.manualReviewTab = "pending";
   $("#manual-review-nav-count").classList.add("hidden");
   $("#fault-lab-nav").classList.add("hidden");
   $("#fault-injection-controls").classList.add("hidden");
@@ -2232,6 +2330,18 @@ for (const id of ["dashboard-review-link", "dashboard-view-all", "review-nav"]) 
 $("#analytics-nav").addEventListener("click", () => setView("analytics"));
 $("#classifications-nav").addEventListener("click", () => setView("classifications"));
 $("#manual-review-nav").addEventListener("click", () => setView("manual-review"));
+$("#manual-review-pending-tab").addEventListener("click", () => {
+  state.manualReviewTab = "pending";
+  state.manualReviewPage = 0;
+  renderManualReview();
+  void loadManualReview();
+});
+$("#manual-review-history-tab").addEventListener("click", () => {
+  state.manualReviewTab = "history";
+  state.manualReviewPage = 0;
+  renderManualReview();
+  void loadManualReview();
+});
 $("#fault-lab-nav").addEventListener("click", () => setView("fault-lab"));
 $("#account-create-form").addEventListener("submit", createAccount);
 $("#accounts-body").addEventListener("click", (event) => {
