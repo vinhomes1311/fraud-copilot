@@ -68,6 +68,7 @@ const state = {
   },
 };
 const $ = (selector) => document.querySelector(selector);
+const displayLocale = () => window.FraudPreferences?.locale() || "en-US";
 let revealObserver = null;
 const simulatorChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("fraud-copilot-simulator") : null;
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
@@ -137,7 +138,14 @@ const decisionSummaryFields = [
   ["decision-needs-more-info", "needs_more_info"],
 ];
 const decisionSummaryFrames = new WeakMap();
-const showToast = (message) => { const toast = $("#toast"); toast.textContent = message; toast.classList.add("show"); setTimeout(() => toast.classList.remove("show"), 2800); };
+const showToast = (message) => {
+  const toast = $("#toast");
+  toast.textContent = window.FraudPreferences
+    ? window.FraudPreferences.translateText(message, document.documentElement.lang)
+    : message;
+  toast.classList.add("show");
+  setTimeout(() => toast.classList.remove("show"), 2800);
+};
 function animateDecisionCount(element, target) {
   const previousFrame = decisionSummaryFrames.get(element);
   if (previousFrame) cancelAnimationFrame(previousFrame);
@@ -1046,7 +1054,7 @@ function renderServiceHealth(data) {
     </article>`;
   }).join("") || `<p class="dashboard-empty">No service health data is available.</p>`;
   $("#dashboard-service-health-updated").textContent = data.checked_at
-    ? `Checked at ${new Date(data.checked_at).toLocaleTimeString()}`
+    ? `Checked at ${new Date(data.checked_at).toLocaleTimeString(displayLocale())}`
     : "";
   const systemStatus = $(".system-status");
   if (systemStatus) {
@@ -1058,7 +1066,7 @@ function renderServiceHealth(data) {
     };
     systemStatus.querySelector("b").textContent = labels[status];
     systemStatus.querySelector("small").textContent = data.checked_at
-      ? `Updated ${new Date(data.checked_at).toLocaleTimeString()}`
+      ? `Updated ${new Date(data.checked_at).toLocaleTimeString(displayLocale())}`
       : "Open System Monitoring";
   }
 }
@@ -1171,7 +1179,7 @@ function renderCases() {
   const last = Math.min((state.page + 1) * state.pageSize, state.total);
   $("#result-count").textContent = `${first}-${last} / ${state.total} case${state.total === 1 ? "" : "s"}`;
   $("#cases-body").innerHTML = items.length ? items.map((item) => {
-    const date = item.created_at ? new Date(item.created_at).toLocaleDateString("vi-VN") : "—";
+    const date = item.created_at ? new Date(item.created_at).toLocaleDateString(displayLocale()) : "—";
     return `<tr data-case-id="${escapeHtml(item.case_id)}">
       <td><b class="case-id">#${escapeHtml(item.run_number ?? item.case_id)}</b><div class="txn">${escapeHtml(item.txn_id)}</div></td>
       <td><span class="risk risk-${riskClass(item.risk_level)}">${escapeHtml(titleCase(item.risk_level))}</span></td>
@@ -1244,8 +1252,8 @@ function renderClassifications() {
   const last = Math.min((state.page + 1) * state.pageSize, state.total);
   $("#classification-result-count").textContent = `${first}-${last} / ${state.total} manually reviewed`;
   $("#classifications-body").innerHTML = rows.length ? rows.map((item) => {
-    const decisionTime = item.decided_at ? new Date(item.decided_at).toLocaleString("vi-VN") : "—";
-    const amount = item.amount === null ? "—" : Number(item.amount).toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+    const decisionTime = item.decided_at ? new Date(item.decided_at).toLocaleString(displayLocale()) : "—";
+    const amount = item.amount === null ? "—" : Number(item.amount).toLocaleString(displayLocale(), { maximumFractionDigits: 2 });
     const merchant = item.merchant || item.category || "—";
     const location = [item.city, item.region].filter(Boolean).join(", ");
     const confidence = formatProbability(item.calibrated_prob);
@@ -1447,7 +1455,7 @@ function setView(view) {
 }
 
 function formatLocalTime(value) {
-  return value ? new Date(value).toLocaleString() : "—";
+  return value ? new Date(value).toLocaleString(displayLocale()) : "—";
 }
 async function loadAccounts() {
   const search = $("#account-search").value.trim();
@@ -1498,7 +1506,9 @@ async function updateAccountStatus(button) {
   const active = button.dataset.active === "true";
   const nextStatus = !active;
   const message = nextStatus ? "Unlock this account?" : "Lock this account and revoke its active sessions?";
-  if (!window.confirm(message)) return;
+  if (!window.confirm(window.FraudPreferences
+    ? window.FraudPreferences.translateText(message, document.documentElement.lang)
+    : message)) return;
   button.disabled = true;
   try {
     await api(`/admin/users/${encodeURIComponent(button.dataset.userId)}/status`, {
@@ -1681,7 +1691,7 @@ function renderManualReview() {
   }
   list.innerHTML = items.length ? items.map((item) => {
     const transaction = JSON.stringify(item.transaction || {}, null, 2);
-    const received = item.created_at ? new Date(item.created_at).toLocaleString("vi-VN") : "—";
+    const received = item.created_at ? new Date(item.created_at).toLocaleString(displayLocale()) : "—";
     return `<article class="manual-review-item" data-manual-review-txn="${escapeHtml(item.txn_id)}">
       <header><div><b>${escapeHtml(item.txn_id)}</b><small>Received ${escapeHtml(received)} · Trace ${escapeHtml(item.trace_id || "—")}</small></div><span class="status status-open">Unscored</span></header>
       <div class="manual-review-errors"><b>Scoring feedback</b>${renderValidationErrors(item.validation_errors)}</div>
@@ -2097,7 +2107,7 @@ async function openDetail(caseId, editDecision = false) {
     const canReturn = state.user?.role === "risk_lead" && item.status === "ESCALATED";
     const moreInfoAction = analystReview ? "NEEDS_MORE_INFO" : canReturn ? "RETURN" : "";
     const actionHistory = (item.actions || []).map((action) =>
-      `<li><b>${escapeHtml(decisionLabel(action.action))}</b><span>${escapeHtml(action.actor)} · ${new Date(action.created_at).toLocaleString("vi-VN")}</span>${action.note ? `<p>${escapeHtml(action.note)}</p>` : ""}</li>`
+      `<li><b>${escapeHtml(decisionLabel(action.action))}</b><span>${escapeHtml(action.actor)} · ${new Date(action.created_at).toLocaleString(displayLocale())}</span>${action.note ? `<p>${escapeHtml(action.note)}</p>` : ""}</li>`
     ).join("");
     const actionButtons = `
       <button class="decision-fraud" data-action="CONFIRMED_FRAUD">Confirm fraud</button>
@@ -2370,6 +2380,11 @@ function logout() {
 }
 $("#logout-button").addEventListener("click", logout);
 $("#profile-logout-button").addEventListener("click", logout);
+if (document.addEventListener) {
+  document.addEventListener("fraud-language-change", () => {
+    if (state.token) loadCurrentView({ forceMonitoring: false });
+  });
+}
 $("#simulator-tps").value = String(state.simulatorTps);
 $("#simulator-tps").addEventListener("input", () => { state.simulatorTpsInputDirty = true; });
 $("#simulator-tps").addEventListener("change", async () => {
