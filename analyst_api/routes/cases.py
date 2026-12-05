@@ -151,6 +151,11 @@ class ManualCaseRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class ManualAssessmentUpdateRequest(BaseModel):
+    risk_level: RiskLevel
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class AssignmentRequest(BaseModel):
     assigned_to: str | None = Field(default=None, max_length=200)
 
@@ -324,7 +329,7 @@ async def list_analytics_transactions(
     )
     summary = await _case_summary()
     decision_summary = await _decision_summary()
-    decision_breakdown = await _decision_breakdown()
+    decision_breakdown = await _decision_breakdown() if user.role == Role.RISK_LEAD else []
     return {
         "items": [dict(r) for r in rows],
         "limit": limit,
@@ -336,11 +341,9 @@ async def list_analytics_transactions(
     }
 
 
-@router.get("/analytics/dashboard")
-async def get_dashboard_analytics(
-    user: User = Depends(any_reviewer),
-):
-    summary = await state.db.rfetchrow(
+async def _operations_summary():
+    """Headline counts shared by the Risk Overview and admin System Monitoring."""
+    return await state.db.rfetchrow(
         """SELECT count(*) FILTER (WHERE s.status = 'SCORED') AS total_scored,
                   count(*) FILTER (
                       WHERE s.status = 'SCORED' AND s.scored_at >= now() - interval '60 minutes'
@@ -368,7 +371,21 @@ async def get_dashboard_analytics(
            FROM scoring_results s
            LEFT JOIN cases c ON c.txn_id = s.txn_id"""
     )
-    decision_breakdown = await _decision_breakdown()
+
+
+@router.get("/analytics/operations-summary")
+async def get_operations_summary(user: User = Depends(admin_only)):
+    """The four headline KPIs (processed, open High/Medium, review rate) for System
+    Monitoring, without the case lists of the analyst dashboard."""
+    return {"summary": dict(await _operations_summary())}
+
+
+@router.get("/analytics/dashboard")
+async def get_dashboard_analytics(
+    user: User = Depends(any_reviewer),
+):
+    summary = await _operations_summary()
+    decision_breakdown = await _decision_breakdown() if user.role == Role.RISK_LEAD else []
     recent_cases = await state.db.rfetch(
         """SELECT c.case_id, c.txn_id, c.risk_level, c.status, c.created_at,
                   s.calibrated_prob,
@@ -434,10 +451,18 @@ async def _query_prometheus_range(
 async def get_ml_operations(
     user: User = Depends(admin_only),
     window_minutes: int = Query(60, ge=15, le=1440),
+    chart_minutes: int = Query(15, ge=5, le=1440),
 ):
+    """P95 card over ``window_minutes``; live charts over the last ``chart_minutes``.
+
+    The charts are polled every few seconds, so they use a short range, a step of
+    about 5 s and a short rate window: a 5-minute rate window made the lines trail
+    real traffic by minutes (and keep showing load long after it stopped).
+    """
     end = time.time()
-    start = end - window_minutes * 60
-    step = max(15, window_minutes * 60 // 60)
+    start = end - chart_minutes * 60
+    step = max(5, chart_minutes * 60 // 180)              # ~180 points per chart
+    rate_window = f"{max(30, 3 * step)}s"                 # >= 6 scrapes at 5 s
     settings = get_settings()
 
     try:
@@ -448,14 +473,14 @@ async def get_ml_operations(
                 _query_prometheus_range(
                     client,
                     "histogram_quantile(0.95, sum by (le) "
-                    "(rate(fraud_stage_seconds_bucket{stage=\"inference\"}[5m]))) * 1000",
+                    f"(rate(fraud_stage_seconds_bucket{{stage=\"inference\"}}[{rate_window}]))) * 1000",
                     start,
                     end,
                     step,
                 ),
                 _query_prometheus_range(
                     client,
-                    "sum(rate(fraud_stage_seconds_count{stage=\"inference\"}[5m]))",
+                    f"sum(rate(fraud_stage_seconds_count{{stage=\"inference\"}}[{rate_window}]))",
                     start,
                     end,
                     step,
@@ -478,6 +503,7 @@ async def get_ml_operations(
     p95 = processing["p95_ms"] if processing else None
     return {
         "window_minutes": window_minutes,
+        "chart_minutes": chart_minutes,
         "step_seconds": step,
         "latency_p95_ms": latency,
         "throughput_rps": throughput,
@@ -612,6 +638,130 @@ async def list_manual_review_queue(
            WHERE uq.status = 'PENDING'
              AND NOT EXISTS (SELECT 1 FROM cases c WHERE c.txn_id = uq.txn_id)""")
     return {"items": [dict(row) for row in rows], "limit": limit, "offset": offset, "total": total}
+
+
+@router.get("/manual-review/history")
+async def list_manual_review_history(
+    user: User = Depends(any_reviewer),
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+):
+    rows = await state.db.rfetch(
+        """SELECT c.case_id, uq.txn_id, uq.reasons AS validation_errors, c.created_at,
+                  t.trace_id, t.payload_masked AS transaction, c.risk_level, c.status,
+                  c.updated_at, c.assigned_to, assessment.reason
+           FROM unscored_queue uq
+           JOIN cases c ON c.txn_id = uq.txn_id
+           JOIN transactions t ON t.txn_id = uq.txn_id
+           LEFT JOIN LATERAL (
+               SELECT detail->>'reason' AS reason
+               FROM audit_log
+               WHERE entity = 'case' AND entity_id = c.case_id::text
+                 AND event IN ('case.manual_created', 'case.manual_assessment_updated')
+               ORDER BY id DESC
+               LIMIT 1
+           ) assessment ON true
+           WHERE uq.status = 'CASE_CREATED'
+           ORDER BY c.updated_at DESC, c.case_id DESC
+           LIMIT $1 OFFSET $2""",
+        limit, offset)
+    total = await state.db.rfetchval(
+        """SELECT count(*)
+           FROM unscored_queue uq
+           JOIN cases c ON c.txn_id = uq.txn_id
+           WHERE uq.status = 'CASE_CREATED'""")
+    return {"items": [dict(row) for row in rows], "limit": limit, "offset": offset, "total": total}
+
+
+@router.put("/manual-review/history/{case_id}")
+async def update_manual_review_assessment(
+    case_id: int,
+    body: ManualAssessmentUpdateRequest,
+    request: Request,
+    user: User = Depends(require_roles(Role.ANALYST, Role.RISK_LEAD)),
+):
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(422, "Lý do đánh giá không được để trống")
+    trace_id = request.headers.get("x-request-id") or uuid4().hex
+    async with state.db.write_tx() as conn:
+        current = await conn.fetchrow(
+            """SELECT c.txn_id, c.risk_level, t.trace_id
+               FROM cases c
+               JOIN unscored_queue uq ON uq.txn_id = c.txn_id
+               JOIN transactions t ON t.txn_id = c.txn_id
+               WHERE c.case_id = $1 AND uq.status = 'CASE_CREATED'
+               FOR UPDATE OF c""",
+            case_id)
+        if current is None:
+            raise HTTPException(404, "Không tìm thấy đánh giá thủ công")
+        previous_risk_level = current["risk_level"]
+        await conn.execute(
+            "UPDATE cases SET risk_level=$2, updated_at=now() WHERE case_id=$1",
+            case_id, body.risk_level.value)
+        await write_audit(
+            conn, actor=user.username, event="case.manual_assessment_updated",
+            entity="case", entity_id=case_id,
+            detail={
+                "previous_risk_level": previous_risk_level,
+                "risk_level": body.risk_level.value,
+                "reason": reason,
+            },
+            trace_id=trace_id)
+
+    if previous_risk_level != body.risk_level.value:
+        if body.risk_level == RiskLevel.LOW:
+            await state.db.wexec("DELETE FROM case_briefs WHERE case_id=$1", case_id)
+        else:
+            await enqueue_brief(
+                case_id=case_id,
+                txn_id=current["txn_id"],
+                level=body.risk_level,
+                trace_id=current["trace_id"] or trace_id,
+                regenerate=True,
+                requested_by=user.username,
+            )
+    return {
+        "case_id": case_id,
+        "txn_id": current["txn_id"],
+        "risk_level": body.risk_level,
+        "reason": reason,
+    }
+
+
+@router.get("/brief-reviews")
+async def list_brief_reviews(
+    user: User = Depends(any_reviewer),
+    useful: bool = True,
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+):
+    """List saved ratings for a group, including ratings of earlier brief versions."""
+    row = await state.db.rfetchrow(
+        f"""WITH page AS (
+               SELECT case_id, generation, reviewer, note, updated_at
+               FROM brief_feedback
+               WHERE useful = $1
+               ORDER BY updated_at DESC, case_id DESC, generation, reviewer
+               LIMIT $2 OFFSET $3
+           )
+           SELECT count(*) FILTER (WHERE useful) AS useful_count,
+                  count(*) FILTER (WHERE NOT useful) AS not_useful_count,
+                  COALESCE((
+                      SELECT jsonb_agg(review ORDER BY review.reviewed_at DESC,
+                                       review.case_id DESC, review.brief_version, review.reviewer)
+                      FROM (
+                          SELECT c.case_id, c.run_number, c.txn_id, c.risk_level,
+                                 page.generation AS brief_version, page.reviewer, page.note,
+                                 page.updated_at AS reviewed_at,
+                                 COALESCE(page.generation = ({_RATEABLE_BRIEF_VERSION}), false) AS current_version
+                          FROM page
+                          JOIN cases c ON c.case_id = page.case_id
+                          LEFT JOIN case_briefs b ON b.case_id = page.case_id
+                      ) review
+                  ), '[]'::jsonb) AS items
+           FROM brief_feedback""", useful, limit, offset)
+    return dict(row)
 
 
 @router.get("/{case_id}")

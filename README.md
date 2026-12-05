@@ -9,12 +9,178 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 > API online, Ollama và stub. Scoring Worker dùng artifact XGBoost có sẵn trong repo.
 > Để chấm và trải nghiệm dự án, bắt đầu với [chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker).
 
+## Chạy nhanh bằng Docker
+
+Hướng dẫn này dùng để cài và chạy demo trên máy cá nhân. Docker Compose cài
+các dịch vụ và dependency Python trong container. Model XGBoost đã có trong repo.
+
+### 1. Cài Git và Docker
+
+- Cài Git theo hệ điều hành, rồi mở terminal mới. [Tải Git](https://git-scm.com/install/)
+- Tải và chạy bộ cài Docker Desktop, sau đó mở Docker Desktop và chờ Docker Engine
+  khởi động. Docker Desktop đã có Docker Compose. [Cài Docker Desktop](https://docs.docker.com/get-docker/desktop/)
+- Trên Windows, chọn WSL 2 nếu bộ cài hỏi backend. Nếu máy chưa có WSL, chạy
+  `wsl --install` trong PowerShell mở với quyền quản trị rồi khởi động lại máy.
+  [Cài WSL](https://learn.microsoft.com/en-us/windows/wsl/install)
+
+Mở terminal và chạy các lệnh kiểm tra sau.
+
+```sh
+git --version
+docker version
+docker compose version
+```
+
+`docker version` cần hiển thị cả phần **Client** và **Server**.
+
+### 2. Tải mã nguồn
+
+Dùng các lệnh sau để tải mã nguồn vào thư mục hiện tại và mở thư mục dự án.
+
+```sh
+git clone https://github.com/vinhomes1311/fraud-copilot.git
+cd fraud-copilot
+```
+
+Nếu đã clone repo, mở terminal trong thư mục `fraud-copilot`. Chạy các lệnh
+còn lại từ thư mục này.
+
+### 3. Tạo tệp `.env` và chọn chế độ LLM
+
+Trên Windows, tạo `.env` từ tệp mẫu bằng PowerShell.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Trên macOS hoặc Linux, dùng lệnh sau trong terminal.
+
+```sh
+[ -f .env ] || cp .env.example .env
+```
+
+Mở `.env` trong trình soạn thảo và chọn chế độ phù hợp.
+
+- **Demo với LLM giả lập.** Đổi `LLM_PROVIDER=api` thành `LLM_PROVIDER=stub` và
+  để trống `LLM_API_KEY`. Scoring vẫn dùng model XGBoost có sẵn.
+- **Dùng Claude Haiku.** Giữ `LLM_PROVIDER=api` và điền API key vào `LLM_API_KEY`
+  trong `.env`. Tạo brief có thể phát sinh phí API. [Cách tạo API key](https://platform.claude.com/docs/en/get-api-key)
+
+### 4. Chuẩn bị dữ liệu replay (tùy chọn)
+
+Để phát lại giao dịch trên dashboard, tải và giải nén bộ dữ liệu Sparkov.
+[Tải dataset trên Kaggle](https://www.kaggle.com/datasets/kartik2112/fraud-detection)
+
+- Đặt `fraudTest.csv` vào `data/fraudTest.csv` để phát lại giao dịch.
+- Đặt `fraudTrain.csv` vào `data/fraudTrain.csv` để nạp lịch sử thẻ trước khi phát lại.
+
+Bạn có thể bỏ qua bước này và thử bằng giao dịch tổng hợp ở bước 7.
+
+### 5. Khởi động và kiểm tra
+
+```sh
+docker compose up --build -d
+docker compose ps
+```
+
+Lần đầu Docker cần tải và build image. Khi `analyst-api` báo `healthy`, mở
+<http://localhost:8080/healthz> trong trình duyệt và kiểm tra phản hồi `{"status":"ok"}`.
+
+### 6. Đăng nhập dashboard
+
+Mở <http://localhost:8080/> trên máy chạy Docker và đăng nhập bằng tài khoản demo.
+Dùng `analyst1` để xem **Review Queue** hoặc `admin` để mở **System Monitoring**.
+
+| Username | Password | Role |
+|---|---|---|
+| `analyst1` | `analyst123` | Analyst |
+| `analyst2` | `analyst123` | Analyst |
+| `lead1` | `lead123` | Risk Lead |
+| `admin` | `admin123` | Admin |
+
+Các thành viên trong cùng mạng có thể dùng `http://<IP-máy-host>:8080` nếu firewall
+cho phép. Nếu triển khai trên máy chủ public, chia sẻ URL của máy chủ.
+
+### 7. Gửi giao dịch thử
+
+Lệnh dưới đây gửi 30 giao dịch tổng hợp. Mở **Review Queue** bằng tài khoản
+analyst để xem kết quả.
+
+```sh
+docker compose --profile sim run --build --rm simulator python -m simulator.replay --url http://nginx --tps 10 --limit 30
+```
+
+Nếu đã chuẩn bị CSV, đăng nhập bằng `admin` để điều khiển replay ở **System Monitoring**,
+trong panel **Cases per Second**. Lệnh sau phát lại `fraudTrain.csv` trực tiếp từ terminal.
+
+```sh
+docker compose --profile sim run --build --rm simulator python -m simulator.replay --url http://nginx --csv /data/fraudTrain.csv --tps 10 --limit 300 --labels /data/labels.csv
+```
+
+Nếu đã cấu hình Claude Haiku, dùng lệnh sau để kiểm tra scoring và brief từ API.
+Lệnh in mã giao dịch để tìm trong **Review Queue** và có thể tính phí API.
+
+```sh
+docker compose exec -T analyst-api python -m simulator.submission_smoke
+```
+
+### Thử Fault Injection và simulator trên dashboard
+
+Tài khoản Admin có mục **Fault Injection** để mô phỏng
+dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
+ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
+lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
+
+Loại lỗi **Label leakage** gửi một giao dịch hợp lệ kèm nhãn thật `is_fraud` (0 hoặc 1).
+API phải bỏ nhãn trước khi đưa job vào hàng đợi: kết quả hiển thị thông báo "Label
+leakage blocked", xác suất model của giao dịch, và counter `fraud_label_leak_dropped_total`
+tăng 1. Gửi cùng giao dịch với `is_fraud = 1` và `is_fraud = 0` để thấy xác suất không đổi.
+
+Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
+điều khiển. Trạng thái,
+tiến độ và tốc độ được lưu dùng chung trên server nên các tab dashboard đồng bộ với nhau; dừng ở một tab
+sẽ dừng ở các tab còn lại. Có thể chỉnh tốc độ từ 1 đến 1.000 giao dịch/giây; tốc độ mới có hiệu lực từ
+lượt gửi tiếp theo. Đây là tốc độ phát yêu cầu mục tiêu, tốc độ xử lý thực tế còn phụ thuộc tài nguyên
+hệ thống. Đóng tab không tự dừng simulator; dùng nút **Dừng simulator** để dừng hoặc chạy lại.
+Video chó truy vết nằm cạnh nút simulator và chỉ phát khi simulator hoạt động. Review queue hiển thị cả LOW,
+nhưng chỉ MEDIUM/HIGH được tạo brief. Mục Analytics chỉ hiển thị MEDIUM/HIGH,
+được sắp xếp theo xác suất giảm dần; chọn một dòng để xem chi tiết và brief nếu
+có.
+
+### Xem log và dừng ứng dụng
+
+Theo dõi log của API và hai worker. Nhấn `Ctrl+C` để thoát màn hình log.
+
+```bash
+docker compose logs -f analyst-api scoring-worker llm-worker
+```
+
+Dừng các container bằng lệnh sau.
+
+```bash
+docker compose down
+```
+
+Chỉ dùng tùy chọn `-v` khi muốn xóa các volume Docker của stack, gồm dữ liệu
+PostgreSQL, Redis và Prometheus.
+
+```bash
+docker compose down -v
+```
+
+### Cổng mặc định
+
+| Thành phần | Cổng | Ghi chú |
+|---|---:|---|
+| Nginx / dashboard / API gateway | `8080` | Mở trên các giao diện mạng của máy host |
+| Analyst API, PostgreSQL, Redis, PgBouncer và Prometheus | Mạng Compose | Truy cập qua service name từ container |
+
 ## Mục lục
 
+- [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Kiến trúc](#kiến-trúc)
 - [Yêu cầu](#yêu-cầu)
 - [Thiết lập và train model](#thiết-lập-và-train-model)
-- [Chạy nhanh bằng Docker](#chạy-nhanh-bằng-docker)
 - [Dùng LLM online qua API](#dùng-llm-online-qua-api)
 - [Dashboard](#dashboard)
 - [API](#api)
@@ -23,6 +189,7 @@ Toàn bộ stack có thể chạy bằng Docker Compose.
 - [Observability](#observability)
 - [Test và benchmark](#test-và-benchmark)
 - [Cơ chế xử lý lỗi](#cơ-chế-xử-lý-lỗi)
+- [Sao lưu và khôi phục](#sao-lưu-và-khôi-phục)
 - [Cấu trúc thư mục](#cấu-trúc-thư-mục)
 
 ## Kiến trúc
@@ -78,86 +245,13 @@ Pipeline mặc định dùng CPU, tạo processed data và cập nhật model ar
 Dataset và artifact sinh ra không được commit. Chi tiết cấu hình, đánh giá
 artifact và so sánh model nằm trong [ml_pipeline/](ml_pipeline/).
 
-## Chạy nhanh bằng Docker
-
-Từ thư mục gốc repository, sao chép `.env.example` nếu chưa có `.env`, rồi
-điền Anthropic API key vào `LLM_API_KEY`. Cấu hình mẫu chạy Claude Haiku với
-playbook có sẵn. Để chạy web replay, đặt `fraudTest.csv` vào `data/`. Thêm
-`fraudTrain.csv` để nạp lịch sử giao dịch trước khi replay.
-
-```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-# Điền LLM_API_KEY trong .env trước khi khởi động.
-docker compose up --build -d
-docker compose ps
-Invoke-RestMethod http://localhost:8080/healthz
-```
-
-Mở dashboard tại <http://localhost:8080/> trên máy chạy Docker. Các thành viên
-trong cùng mạng có thể dùng `http://<IP-máy-host>:8080` nếu firewall cho phép.
-Nếu triển khai trên máy chủ public, chia sẻ URL của máy chủ.
-
-Để kiểm tra scoring và brief ngay,
-chạy ca tổng hợp sau. Lệnh in mã giao dịch để tìm trong Review Queue và có thể tính phí
-API. Ca kiểm tra dùng model có sẵn và chạy được khi chưa tải dữ liệu replay.
-
-```powershell
-docker compose exec -T analyst-api python -m simulator.submission_smoke
-```
-
-Bất kỳ tài khoản đã đăng nhập nào cũng có mục **Fault Injection** để mô phỏng
-dữ liệu sai, lỗi/độ trễ ML và LLM. Lỗi dịch vụ áp dụng runtime cho các job mới;
-ML sẽ retry rồi chuyển sang Manual Review, còn LLM dùng brief rule-based khi hết
-lượt. Giao dịch lỗi không bị tự động hạ thành LOW; mọi thay đổi được ghi audit.
-
-Trong dashboard, simulator tự bắt đầu phát lại dữ liệu test ở lần đăng nhập đầu tiên nếu chưa từng được
-điều khiển. Trạng thái,
-tiến độ và tốc độ được lưu dùng chung trên server nên các tab dashboard đồng bộ với nhau; dừng ở một tab
-sẽ dừng ở các tab còn lại. Có thể chỉnh tốc độ từ 1 đến 1.000 giao dịch/giây; tốc độ mới có hiệu lực từ
-lượt gửi tiếp theo. Đây là tốc độ phát yêu cầu mục tiêu, tốc độ xử lý thực tế còn phụ thuộc tài nguyên
-hệ thống. Đóng tab không tự dừng simulator; dùng nút **Dừng simulator** để dừng hoặc chạy lại.
-Video chó truy vết nằm cạnh nút simulator và chỉ phát khi simulator hoạt động. Review queue hiển thị cả LOW,
-nhưng chỉ MEDIUM/HIGH được tạo brief. Mục Analytics chỉ hiển thị MEDIUM/HIGH,
-được sắp xếp theo xác suất giảm dần; chọn một dòng để xem chi tiết và brief nếu
-có.
-
-Chạy simulator với dữ liệu tổng hợp:
-
-```bash
-docker compose --profile sim run --rm simulator --tps 10 --limit 300 --fault-rate 0.05
-```
-
-Chạy simulator với dataset có sẵn:
-
-```bash
-docker compose --profile sim run --rm simulator \
-  --csv /data/fraudTrain.csv --tps 10 --limit 300 --labels /data/labels.csv
-```
-
-Xem log:
-
-```bash
-docker compose logs -f analyst-api scoring-worker llm-worker
-```
-
-Dừng stack:
-
-```bash
-docker compose down
-```
-
-Xóa cả dữ liệu PostgreSQL local (không thể khôi phục):
-
-```bash
-docker compose down -v
-```
-
-### Cổng mặc định
-
-| Thành phần | Cổng | Ghi chú |
-|---|---:|---|
-| Nginx / dashboard / API gateway | `8080` | Mở trên các giao diện mạng của máy host |
-| Analyst API, PostgreSQL, Redis, PgBouncer và Prometheus | Mạng Compose | Truy cập qua service name từ container |
+**Thay model không cần khởi động lại.** Scoring worker kiểm tra
+`data/models/fraud_xgboost.joblib` mỗi `MODEL_RELOAD_INTERVAL_S` giây (mặc định 5) và tự nạp
+model mới khi file đổi; log ghi `model_reloaded` kèm version cũ/mới. Pipeline ghi file tạm
+rồi đổi tên nên worker không đọc phải file dở dang; nếu file mới hỏng (ví dụ đang chép dở),
+worker giữ model cũ và thử lại ở lần kiểm tra sau. Panel drift tự đọc baseline mới từ
+`fraud_xgboost.json`. Ngưỡng phân luồng nằm trong DB, nên sau khi đổi model hãy cập nhật ngưỡng
+theo `recommended_triage` của model mới trong màn Admin (có hiệu lực sau tối đa 30 giây).
 
 ## Dùng LLM online qua API
 
@@ -175,7 +269,10 @@ Dashboard được serve bởi Analyst API tại `/`. Giao diện được phân
 - **Risk Lead:** review queue, Risk Analytics, lịch sử quyết định và manual review.
   Các case được chuyển lên nằm trong **Risk Analytics → Escalated Cases**.
 - **Admin:** System Monitoring, Fault Injection, quản lý tài khoản, lịch sử đăng nhập và audit log.
-  Để chạy giao dịch mô phỏng, chọn **Run Simulator** trong panel **Cases per Second** của System Monitoring.
+
+Trong **Manual Review**, mục **Reviewed** giữ các case đã tạo từ giao dịch chưa chấm điểm. Analyst và Risk Lead có thể mở lại case để xem hoặc cập nhật mức rủi ro và lý do; các cập nhật được ghi vào audit log.
+
+Để chạy giao dịch mô phỏng, chọn **Run Simulator** trong panel **Cases per Second** của System Monitoring.
 
 Admin xem hiệu năng model, hàng đợi và trạng thái service trong System Monitoring.
 Risk Lead xem thêm Data & Score Drift trong Risk Overview.
@@ -205,16 +302,8 @@ curl -s http://localhost:8080/api/v1/auth/login \
   -d "{\"username\":\"analyst1\",\"password\":\"analyst123\"}"
 ```
 
-Tài khoản demo:
+Xem [tài khoản demo](#6-đăng-nhập-dashboard) ở phần chạy nhanh.
 
-| Username | Password | Role |
-|---|---|---|
-| `analyst1` | `analyst123` | Analyst |
-| `analyst2` | `analyst123` | Analyst |
-| `lead1` | `lead123` | Risk Lead |
-| `admin` | `admin123` | Admin |
-
-Người dùng mới có thể đăng ký trực tiếp trên màn hình đăng nhập hoặc gọi
 Tự đăng ký công khai đã tắt. Admin tạo tài khoản, chọn role và đặt mật khẩu ban
 đầu trong mục **Accounts**; email là tùy chọn. Tài khoản cần được cấp qua kênh
 an toàn. Nếu bật SMTP, người dùng có email có thể tự đặt lại mật khẩu; Google
@@ -243,7 +332,9 @@ mật khẩu đã hash.
 | `PUT` | `/api/v1/cases/{case_id}/outcome` | Analyst, Risk Lead | Ghi nhận hoặc phân loại lại gian lận/an toàn/chưa đủ bằng chứng; lưu lịch sử |
 | `GET` | `/api/v1/cases/{case_id}` | Analyst, Risk Lead | Chi tiết case và lịch sử thao tác |
 | `GET` | `/api/v1/cases/analytics/ml-operations` | Admin | p95 inference latency và throughput từ Prometheus |
-| `GET` | `/api/v1/cases/manual-review/queue` | Analyst | Hàng đợi giao dịch chưa chấm điểm |
+| `GET` | `/api/v1/cases/manual-review/queue` | Analyst, Risk Lead | Hàng đợi giao dịch chưa chấm điểm |
+| `GET` | `/api/v1/cases/manual-review/history` | Analyst, Risk Lead | Đánh giá thủ công đã lưu |
+| `PUT` | `/api/v1/cases/manual-review/history/{case_id}` | Analyst, Risk Lead | Sửa mức rủi ro và lý do đánh giá; ghi audit |
 | `POST` | `/api/v1/cases/manual` | Analyst, Risk Lead | Tạo case thủ công cho giao dịch LOW/unscored |
 | `POST` | `/api/v1/cases/{case_id}/actions` | Analyst | `NOTE`, `NEEDS_MORE_INFO`, `CONFIRM_SIMULATED`, `ESCALATE` |
 | `POST` | `/api/v1/cases/{case_id}/notes` | Analyst, Risk Lead | Thêm note append-only |
@@ -419,6 +510,7 @@ PostgreSQL bằng secret manager hoặc environment injection.
 | `LLM_CONCURRENCY`, `LLM_JOB_TIMEOUT_S`, `LLM_MAX_ATTEMPTS` | Giới hạn xử lý brief |
 | `FAULT_INJECTION_ENABLED`, `ML_FAULT_RATE`, `ML_FAULT_LATENCY_MS` | Cấu hình mô phỏng lỗi ML |
 | `DRIFT_MONITOR_INTERVAL_S` | Chu kỳ cập nhật drift |
+| `MODEL_RELOAD_INTERVAL_S` | Chu kỳ worker kiểm tra file model để tự nạp lại (0 = tắt) |
 
 Giá trị mặc định và các tùy chọn khác xem [`.env.example`](.env.example).
 
@@ -450,7 +542,13 @@ review kỳ vọng. Các trường lịch (tháng, ngày, thứ, cuối tuần) 
 
 - `GET /api/v1/monitoring/drift?window=5000` (Admin) so sánh
   `window` kết quả scoring mới nhất với baseline bằng PSI:
-  `< 0.10` ổn định, `0.10–0.25` lệch vừa, `≥ 0.25` lệch đáng kể (cần ≥ 200 dòng).
+  `< 0.10` ổn định, `0.10–0.25` lệch vừa, `≥ 0.25` lệch đáng kể (cần ≥ 200 dòng
+  **và** cửa sổ phủ ≥ 24 giờ thời gian giao dịch). Baseline trải đủ 24 giờ, nên vài giờ đầu
+  của một lần replay (bắt đầu lúc nửa đêm) luôn lệch mạnh ở giờ giao dịch và category dù dữ
+  liệu không đổi: 2.000 giao dịch đầu chỉ phủ vài giờ đêm và cho PSI giờ ≈ 2,5. Độ phủ tính
+  giữa phân vị 5% và 95% của `txn_time` để vài giao dịch thử tay không kéo giãn nó; khi chưa
+  đủ, response trả `coverage.sufficient = false`, mọi trạng thái là `insufficient_data` và
+  giao diện ghi rõ cửa sổ mới phủ bao nhiêu giờ.
   Phân bố score và tỉ lệ review chỉ dùng các dòng của đúng `model_version` đó.
   Response có thêm chất lượng dữ liệu: tỉ lệ unscored và lỗi theo trường.
 - Admin **System Monitoring** có panel *Data & Score Drift* (làm mới mỗi phút).
@@ -487,6 +585,65 @@ Quy trình benchmark model/LLM xem [docs/benchmarks/README.md](docs/benchmarks/R
 - Các handler được thiết kế idempotent để an toàn với at-least-once delivery.
 - Giao dịch và brief không đưa nhãn `is_fraud` vào luồng suy luận; transaction
   hiển thị cho analyst đã được che PII.
+
+Khi một service sập (mọi service đều `restart: unless-stopped`, Docker tự bật lại
+khi tiến trình chết; đo thực tế: analyst-api trở lại sau ~2 s, Prometheus sau vài giây):
+
+| Service sập | Ảnh hưởng | Không bị ảnh hưởng | Phát hiện |
+|---|---|---|---|
+| Analyst API | Nginx trả 502: dashboard và nhận giao dịch dừng; simulator web dừng (chạy trong API); `case_events` dồn trong Redis nên case/brief mới tạo trễ | Worker vẫn chấm hết job đã trong hàng đợi; job và event nằm an toàn trong Redis, API lên lại thì xử lý tiếp | Healthcheck `/readyz`; cảnh báo `FraudAnalystApiUnavailable` sau 1 phút |
+| Prometheus | System Health báo Prometheus *down*, trạng thái worker *unknown*; biểu đồ latency/throughput 503; không có metric và cảnh báo trong lúc sập | Chấm điểm, case, brief, drift (đọc từ DB) vẫn chạy bình thường | Chính System Health; metric lưu trong volume `promdata` nên lịch sử không mất |
+
+Docker chỉ tự bật lại khi tiến trình *thoát*. Tiến trình treo (còn sống nhưng không trả
+lời) bị healthcheck đánh dấu `unhealthy` nhưng Compose không tự khởi động lại; cần
+`docker compose restart <service>` hoặc một orchestrator (Kubernetes) để tự xử lý.
+
+## Sao lưu và khôi phục
+
+Hai service chạy cùng stack và sao lưu định kỳ ra thư mục `backups/` trên máy host
+(không commit). Mỗi file ghi ra `.tmp` rồi mới đổi tên, nên file dở dang không bao giờ
+trông như backup hợp lệ; chỉ giữ `BACKUP_KEEP` bản mới nhất.
+
+| Service | Cách sao lưu | File |
+|---|---|---|
+| `postgres-backup` | `pg_dump -Fc` (nén, khôi phục từng bảng được) | `backups/postgres/fraud-<UTC>.dump` |
+| `redis-backup` | `redis-cli --rdb`: snapshot nhất quán của hàng đợi, trạng thái simulator, khóa chống trùng | `backups/redis/redis-<UTC>.rdb` |
+
+`BACKUP_INTERVAL_S` (mặc định 3600, tính từ lúc bắt đầu lần này đến lúc bắt đầu lần sau) và `BACKUP_KEEP` (mặc định 24) chỉnh trong `.env`. Khi demo có thể đặt 30 s; lưu ý `pg_dump` khoảng 44 MB mất ~30 s trên laptop, nên ở mức này PostgreSQL được sao lưu gần như liên tục.
+Redis lưu trong volume `redisdata` (kèm AOF) nên hàng đợi còn nguyên sau
+`docker compose down`/`up`; backup dùng khi volume hỏng hoặc cần quay về thời điểm cũ.
+
+Sao lưu ngay một bản:
+
+```powershell
+docker compose run --rm --no-deps --entrypoint sh postgres-backup /ops/backup.sh postgres once
+docker compose run --rm --no-deps --entrypoint sh redis-backup /ops/backup.sh redis once
+```
+
+Khôi phục PostgreSQL (dừng các service ghi DB trước):
+
+```powershell
+docker compose stop analyst-api scoring-worker llm-worker
+docker compose run --rm --no-deps --entrypoint sh postgres-backup /ops/restore.sh postgres /backups/postgres/<file>.dump
+docker compose up -d
+```
+
+Khôi phục Redis (script từ chối chạy nếu Redis còn đang chạy):
+
+```powershell
+docker compose stop redis
+docker compose run --rm --no-deps --entrypoint sh redis-backup /ops/restore.sh redis /backups/redis/<file>.rdb
+docker compose up -d
+```
+
+Lưu ý: khi bật AOF, Redis 7 bỏ qua `dump.rdb` và khởi động rỗng, nên script nạp snapshot
+với AOF tắt rồi bật AOF để Redis ghi lại AOF từ dữ liệu vừa nạp. Cả hai quy trình đã được
+kiểm tra: khôi phục PostgreSQL vào một database tạm khớp số dòng với bản gốc, khôi phục
+Redis vào một volume tạm cho đủ số key sau khi khởi động lại bình thường.
+
+Giới hạn: backup nằm trên cùng máy với dữ liệu, nên không chống được hỏng ổ đĩa hay mất
+máy; khi triển khai thật cần chép `backups/` ra nơi khác (object storage) và dùng
+replica (streaming replication cho PostgreSQL, Sentinel cho Redis) để chịu lỗi không gián đoạn.
 
 ## Cấu trúc thư mục
 

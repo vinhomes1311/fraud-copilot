@@ -29,6 +29,7 @@ from analyst_api.routes.cases import (
     AssignmentRequest,
     BriefFeedbackRequest,
     ManualCaseRequest,
+    ManualAssessmentUpdateRequest,
     OutcomeRequest,
     ResolveRequest,
     act_on_case,
@@ -38,10 +39,12 @@ from analyst_api.routes.cases import (
     get_case,
     list_cases,
     list_classifications,
+    list_manual_review_history,
     regenerate_brief,
     resolve_case,
     set_case_outcome,
     save_brief_feedback,
+    update_manual_review_assessment,
 )
 from analyst_api.state import state
 from fraud_common.schemas import (
@@ -336,6 +339,78 @@ async def test_create_manual_case_scenarios():
             assert res["txn_id"] == "valid_txn"
             assert res["status"] == CaseStatus.OPEN
             assert mock_enqueue.called
+    finally:
+        state.db = prev_db
+
+
+@pytest.mark.asyncio
+async def test_manual_review_history_and_assessment_updates():
+    db = MockCasesDb()
+    conn = MockTxConn()
+    db.tx_conn = conn
+    prev_db = state.db
+    state.db = db
+    analyst = User(username="analyst_jane", role=Role.ANALYST)
+    req = make_dummy_request()
+
+    try:
+        history_queries = []
+
+        def history_rows(sql, *args):
+            history_queries.append(sql)
+            return [{
+                "case_id": 101, "txn_id": "unscored_txn", "risk_level": "HIGH",
+                "reason": "Verified suspect",
+            }]
+
+        db.rfetch_handler = history_rows
+        db.rfetchval_handler = lambda sql, *args: 1
+        history = await list_manual_review_history(user=analyst, limit=10, offset=0)
+        assert history["total"] == 1
+        assert history["items"][0]["reason"] == "Verified suspect"
+        assert "case.manual_assessment_updated" in history_queries[0]
+
+        conn.fetchrow_handler = lambda sql, *args: {
+            "txn_id": "unscored_txn", "risk_level": "MEDIUM", "trace_id": "trace-1",
+        }
+        with patch("analyst_api.routes.cases.enqueue_brief", new_callable=AsyncMock) as mock_enqueue:
+            updated = await update_manual_review_assessment(
+                case_id=101,
+                body=ManualAssessmentUpdateRequest(risk_level=RiskLevel.HIGH, reason="Verified fraud"),
+                request=req,
+                user=analyst,
+            )
+        assert updated == {
+            "case_id": 101, "txn_id": "unscored_txn",
+            "risk_level": RiskLevel.HIGH, "reason": "Verified fraud",
+        }
+        assert mock_enqueue.await_count == 1
+        assert mock_enqueue.await_args.kwargs["regenerate"] is True
+        assert any("UPDATE cases SET risk_level" in sql for sql, _ in conn.execute_calls)
+        assert any(
+            "INSERT INTO audit_log" in sql and args[1] == "case.manual_assessment_updated"
+            for sql, args in conn.execute_calls
+        )
+
+        db.wexec = AsyncMock()
+        lowered = await update_manual_review_assessment(
+            case_id=101,
+            body=ManualAssessmentUpdateRequest(risk_level=RiskLevel.LOW, reason="Reviewed safe"),
+            request=req,
+            user=analyst,
+        )
+        assert lowered["risk_level"] == RiskLevel.LOW
+        db.wexec.assert_awaited_once_with("DELETE FROM case_briefs WHERE case_id=$1", 101)
+
+        conn.fetchrow_handler = lambda sql, *args: None
+        with pytest.raises(HTTPException) as exc_info:
+            await update_manual_review_assessment(
+                case_id=999,
+                body=ManualAssessmentUpdateRequest(risk_level=RiskLevel.LOW, reason="Reviewed"),
+                request=req,
+                user=analyst,
+            )
+        assert exc_info.value.status_code == 404
     finally:
         state.db = prev_db
 

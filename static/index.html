@@ -86,6 +86,7 @@
           <button id="analytics-nav" class="nav-item" data-roles="analyst,risk_lead" title="Risk Analytics"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16" /><path d="M7 16v-4" /><path d="M12 16V8" /><path d="M17 16V4" /></svg> Risk Analytics</button>
           <button id="review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Review Queue"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></svg> Review Queue <span id="review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="classifications-nav" class="nav-item" data-roles="analyst,risk_lead" title="Decision History"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg> Decision History</button>
+          <button id="brief-reviews-nav" class="nav-item" data-roles="analyst,risk_lead" title="Brief Reviews"><svg class="nav-icon symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l3 3v15H6z" /><path d="m9 13 2 2 4-4" /></svg> Brief Reviews</button>
           <button id="manual-review-nav" class="nav-item" data-roles="analyst,risk_lead" title="Manual Review">Manual Review <span id="manual-review-nav-count" class="nav-badge hidden">0</span></button>
           <button id="audit-log-nav" class="nav-item" data-roles="admin" title="Audit Log">Audit Log</button>
           <button id="admin-monitoring-nav" class="nav-item" data-roles="admin" title="System Monitoring">System Monitoring</button>
@@ -116,7 +117,7 @@
               <article class="dashboard-kpi"><div class="dashboard-kpi-icon purple">%</div><div><small>Review Rate</small><strong id="dashboard-review-rate">—</strong><span>Open high- and medium-risk cases / scored transactions</span></div></article>
             </div>
             <div class="dashboard-grid">
-              <article class="dashboard-panel dashboard-ml-decision-panel">
+              <article class="dashboard-panel dashboard-ml-decision-panel hidden" data-roles="risk_lead">
                 <div class="dashboard-panel-heading"><div><h4>Analyst Decisions by Risk Level</h4><p>Decision outcomes grouped by model-predicted risk level.</p></div></div>
                 <div id="dashboard-decision-breakdown" class="decision-breakdown-grid dashboard-decision-breakdown" aria-live="polite"><p class="dashboard-empty">Loading decision data...</p></div>
               </article>
@@ -132,6 +133,12 @@
           </section>
           <section id="admin-monitoring-content" class="hidden">
             <div class="section-heading"><div><h3>System Monitoring</h3><p>Service availability, model quality, processing queues, and simulator operations.</p></div></div>
+            <div class="dashboard-kpis monitoring-kpis">
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon blue"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6 4 4 6-8" /><path d="M15 7h5v5" /></svg></div><div><small>Transactions Processed</small><strong id="monitoring-total">—</strong><span id="monitoring-total-subtitle">— transactions in the last 60 minutes</span></div></article>
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon red"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22 20H2L12 3Z" /><path d="M12 9v4" /><path d="M12 16h.01" /></svg></div><div><small>Open High-Risk Cases</small><strong id="monitoring-high">—</strong><span id="monitoring-high-subtitle">— new cases in the last 60 minutes</span></div></article>
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon amber"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg></div><div><small>Open Medium-Risk Cases</small><strong id="monitoring-medium">—</strong><span id="monitoring-medium-subtitle">— unscored transactions</span></div></article>
+              <article class="dashboard-kpi"><div class="dashboard-kpi-icon purple">%</div><div><small>Review Rate</small><strong id="monitoring-review-rate">—</strong><span>Open high- and medium-risk cases / scored transactions</span></div></article>
+            </div>
             <div class="dashboard-grid">
               <article class="dashboard-panel dashboard-service-health-panel">
                 <div class="dashboard-panel-heading">
@@ -158,7 +165,7 @@
                 </div>
               </article>
               <article class="dashboard-panel dashboard-ml-operations-panel">
-                <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 60 minutes.</p></div><span class="chart-live-indicator">Prometheus</span></div>
+                <div class="chart-heading"><div><h4>Model Service Latency &amp; Throughput</h4><p>P95 inference latency and requests per second over the last 15 minutes · updates every 5 seconds.</p></div><span class="chart-live-indicator">Prometheus</span></div>
                 <div class="ml-operations-kpi"><div class="dashboard-kpi-icon green"><svg class="symbol-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg></div><div><small>P95 Latency · 60 min</small><strong id="ml-operations-p95">—</strong><span id="ml-operations-p95-subtitle">Core processing target: ≤ 500 ms</span></div></div>
                 <div id="dashboard-ml-operations-chart" class="ml-operations-chart" aria-live="polite"><p class="chart-empty">Loading model metrics...</p></div>
               </article>
@@ -232,9 +239,38 @@
               <div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Event</th><th>Entity</th><th>Details</th></tr></thead><tbody id="audit-log-body"><tr><td colspan="5" class="loading">Loading audit log...</td></tr></tbody></table></div>
             </section>
           </section>
+          <section id="brief-reviews-content" class="hidden" aria-labelledby="brief-reviews-heading">
+            <div class="section-heading">
+              <div><h3 id="brief-reviews-heading">Brief Reviews</h3><p>See each reviewer’s rating and notes for case briefs, including earlier versions.</p></div>
+            </div>
+            <section class="queue-card">
+              <div class="manual-review-tabs" role="group" aria-label="Feedback rating">
+                <button id="brief-reviews-useful" class="manual-review-tab active" type="button" aria-pressed="true">Useful <span id="brief-reviews-useful-count"></span></button>
+                <button id="brief-reviews-not-useful" class="manual-review-tab" type="button" aria-pressed="false">Not useful <span id="brief-reviews-not-useful-count"></span></button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Case / transaction</th><th>Priority</th><th>Reviewer</th><th>Reviewed at</th><th>Feedback note</th><th>Action</th></tr></thead>
+                  <tbody id="brief-reviews-body"></tbody>
+                </table>
+              </div>
+              <div class="table-footer">
+                <span id="brief-reviews-count" role="status"></span>
+                <div>
+                  <button id="brief-reviews-prev" class="page-button" type="button" aria-label="Previous page" disabled>‹</button>
+                  <span id="brief-reviews-page" class="page-button active">1 / 1</span>
+                  <button id="brief-reviews-next" class="page-button" type="button" aria-label="Next page" disabled>›</button>
+                </div>
+              </div>
+            </section>
+          </section>
           <section id="manual-review-content" class="manual-review-content hidden">
-            <div class="section-heading"><div><h3>Manual Review</h3><p>Inspect transactions that could not be scored and create a review case.</p></div></div>
+            <div class="section-heading"><div><h3>Manual Review</h3><p>Review unscored transactions, then revisit saved assessments to update the risk level or reason.</p></div></div>
             <section class="queue-card manual-review-card">
+              <div class="manual-review-tabs" role="tablist" aria-label="Manual review lists">
+                <button id="manual-review-pending-tab" class="manual-review-tab active" type="button" role="tab" aria-selected="true">Needs review</button>
+                <button id="manual-review-history-tab" class="manual-review-tab" type="button" role="tab" aria-selected="false">Reviewed</button>
+              </div>
               <div id="manual-review-list" class="manual-review-list"><p class="muted">Loading transactions...</p></div>
               <div class="table-footer">
                 <span id="manual-review-count">—</span>
@@ -274,7 +310,7 @@
             </section>
             <section class="queue-card fault-lab-card">
               <div class="fault-injection-heading">
-                <div><h4>Invalid transaction data</h4><p>Send a malformed transaction to test validation and manual fallback.</p></div>
+                <div><h4>Invalid transaction data</h4><p>Send a malformed transaction to test validation and manual fallback, or a labelled one to test label-leakage protection.</p></div>
                 <span class="fault-injection-badge">DATA</span>
               </div>
               <label for="fault-lab-kind">Fault type</label>
@@ -282,6 +318,7 @@
                 <option value="missing">Missing required field</option>
                 <option value="type">Incorrect data type</option>
                 <option value="invalid">Invalid value</option>
+                <option value="leak">Label leakage (is_fraud in payload)</option>
                 <option value="advanced">Custom JSON payload</option>
               </select>
               <div id="fault-lab-missing-options" class="fault-lab-options hidden">
@@ -310,6 +347,14 @@
                   <option value="lat">Out-of-range lat (999)</option>
                   <option value="long">Out-of-range long (999)</option>
                 </select>
+              </div>
+              <div id="fault-lab-leak-options" class="fault-lab-options hidden">
+                <label for="fault-lab-leak-value">Leaked ground-truth label</label>
+                <select id="fault-lab-leak-value" class="fault-lab-select">
+                  <option value="1">is_fraud = 1 (fraud)</option>
+                  <option value="0">is_fraud = 0 (legitimate)</option>
+                </select>
+                <p class="muted">A valid transaction that also carries its true label. The API must strip the label before scoring, so the model probability does not depend on it.</p>
               </div>
               <div id="fault-lab-advanced-options" class="fault-lab-options hidden">
                 <label for="fault-lab-json">Transaction payload (JSON)</label>

@@ -127,6 +127,8 @@ async def test_analytics_excludes_cases_with_manual_decisions():
             assert f"'{action}'" in query
     assert result["total"] == 0
     assert result["decision_summary"]["confirmed_fraud"] == 4
+    assert result["decision_breakdown"] == []
+    assert all("decision_count" not in query for _, query, _ in database.queries)
     assert "c.risk_level IN ('HIGH', 'MEDIUM')" in transactions_query
 
 
@@ -299,8 +301,9 @@ async def test_received_and_evidence_filters_reach_review_and_analytics_queries(
         assert "b.case_id IS NULL" in sql
 
 
+@pytest.mark.parametrize("role", [Role.ANALYST, Role.RISK_LEAD])
 @pytest.mark.asyncio
-async def test_dashboard_returns_case_metrics_without_system_monitoring_data():
+async def test_dashboard_returns_case_metrics_without_system_monitoring_data(role):
     class DashboardDatabase(FakeDatabase):
         async def rfetchrow(self, sql, *args):
             self.queries.append(("fetchrow", sql, args))
@@ -326,18 +329,22 @@ async def test_dashboard_returns_case_metrics_without_system_monitoring_data():
     previous_db = state.db
     state.db = database
     try:
-        result = await get_dashboard_analytics(user=User("analyst1", Role.ANALYST))
+        result = await get_dashboard_analytics(user=User("reviewer", role))
     finally:
         state.db = previous_db
 
     assert result["summary"]["total_scored"] == 100
-    assert result["decision_breakdown"][0]["decision_count"] == 3
     assert result["recent_cases"][0]["case_id"] == 1
     assert "signal_health" not in result
     assert "latency_p95_ms" not in result["summary"]
-    assert len(database.queries) == 3
-    decision_query = next(sql for kind, sql, _ in database.queries if kind == "fetch" and "decision_count" in sql)
-    assert "ORDER BY ca.created_at DESC, ca.id DESC" in decision_query
+    decision_queries = [sql for kind, sql, _ in database.queries if kind == "fetch" and "decision_count" in sql]
+    if role == Role.RISK_LEAD:
+        assert result["decision_breakdown"][0]["decision_count"] == 3
+        decision_query, = decision_queries
+        assert "ORDER BY ca.created_at DESC, ca.id DESC" in decision_query
+    else:
+        assert result["decision_breakdown"] == []
+        assert decision_queries == []
     assert "s.scored_at >= now() - interval '60 minutes'" in database.summary_query
 
 
@@ -384,7 +391,7 @@ async def test_ml_operations_queries_prometheus_latency_and_throughput(monkeypat
 
     fake_db = FakeDb()
     monkeypatch.setattr(case_routes.state, "db", fake_db)
-    result = await get_ml_operations(user=User("admin", Role.ADMIN), window_minutes=60)
+    result = await get_ml_operations(user=User("admin", Role.ADMIN), window_minutes=60, chart_minutes=15)
     # The P95 latency card: end-to-end processing latency of scored rows in the window.
     assert result["processing_p95_ms"] == 182.4 and result["processing_scored"] == 3600
     assert "percentile_cont(0.95)" in fake_db.sql and fake_db.args == (60,)
@@ -394,6 +401,10 @@ async def test_ml_operations_queries_prometheus_latency_and_throughput(monkeypat
     assert result["throughput_rps"][0]["value"] == 12.5
     assert any('fraud_stage_seconds_bucket{stage="inference"}' in query for query in observed_queries)
     assert any('fraud_stage_seconds_count{stage="inference"}' in query for query in observed_queries)
+    # Live charts: 15-minute range at a 5 s step and a 30 s rate window, so they
+    # follow traffic within seconds instead of averaging the last 5 minutes.
+    assert result["chart_minutes"] == 15 and result["step_seconds"] == 5
+    assert all("[30s]" in query for query in observed_queries)
 
 
 @pytest.mark.parametrize(

@@ -188,3 +188,50 @@ async def test_prometheus_service_health_reports_replicas(monkeypatch):
     scoring = next(service for service in health if service["name"] == "scoring-worker")
     assert scoring["status"] == "degraded"
     assert (scoring["instances_up"], scoring["instances_total"]) == (1, 2)
+
+
+def test_expected_replicas_that_vanished_from_prometheus_count_as_down():
+    # A stopped worker drops out of Docker DNS, so Prometheus only lists the live one.
+    one_left = monitoring.target_health("scoring-worker", [True], expected=2)
+    assert one_left["status"] == "degraded"
+    assert (one_left["instances_up"], one_left["instances_total"]) == (1, 2)
+    none_left = monitoring.target_health("scoring-worker", [], expected=2)
+    assert none_left["status"] == "unhealthy"
+    assert (none_left["instances_up"], none_left["instances_total"]) == (0, 2)
+    assert monitoring.target_health("scoring-worker", [True, True], expected=2)["status"] == "healthy"
+
+
+@pytest.mark.asyncio
+async def test_prometheus_service_health_flags_a_missing_scoring_worker(monkeypatch):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={
+        "status": "success",
+        "data": {"result": [
+            {"metric": {"job": "analyst-api"}, "value": [1, "1"]},
+            {"metric": {"job": "scoring-worker", "instance": "worker-2"}, "value": [1, "1"]},
+            {"metric": {"job": "llm-worker"}, "value": [1, "1"]},
+        ]},
+    }))
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(monitoring.httpx, "AsyncClient",
+                        lambda timeout: client_type(timeout=timeout, transport=transport))
+
+    health = await monitoring.prometheus_service_health()
+
+    scoring = next(service for service in health if service["name"] == "scoring-worker")
+    assert scoring["status"] == "degraded"
+    assert (scoring["instances_up"], scoring["instances_total"]) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_unreachable_prometheus_is_down_and_workers_unknown(monkeypatch):
+    monkeypatch.setattr(monitoring, "dependency_health", AsyncMock(return_value={
+        "postgres": {"status": "healthy"}, "redis": {"status": "healthy"}}))
+    monkeypatch.setattr(monitoring, "prometheus_service_health",
+                        AsyncMock(side_effect=httpx.ConnectError("connection refused")))
+
+    report = await monitoring.get_service_health(User("admin", Role.ADMIN))
+
+    statuses = {service["name"]: service["status"] for service in report["services"]}
+    assert statuses["prometheus"] == "unhealthy"
+    assert statuses["scoring-worker"] == "unknown"
+    assert report["status"] == "degraded"

@@ -22,7 +22,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from fraud_common.config import get_settings
-from fraud_common.drift import evaluate_drift
+from fraud_common.drift import coverage_hours, evaluate_drift
 from fraud_common.metrics import (
     DEPENDENCY_UP, DRIFT_ALERT, FEATURE_PSI, LABEL_COVERAGE, LABELLED_FRAUDS, ONLINE_PRECISION,
     ONLINE_RECALL, SCORE_PSI, UNSCORED_RATE,
@@ -81,9 +81,11 @@ async def dependency_health() -> dict[str, dict[str, str]]:
     return result
 
 
-def target_health(job: str, targets: list[bool]) -> dict[str, Any]:
+def target_health(job: str, targets: list[bool], expected: int = 0) -> dict[str, Any]:
+    """Status of one Prometheus job. ``expected`` replicas that Prometheus no longer
+    sees (a stopped container leaves Docker DNS) count as down."""
     healthy = sum(targets)
-    total = len(targets)
+    total = max(len(targets), expected)
     if not total:
         status = "unknown"
     elif healthy == total:
@@ -133,7 +135,8 @@ async def prometheus_service_health() -> list[dict[str, Any]]:
             targets[job].append(float(value[1]) == 1)
         except (TypeError, ValueError) as exc:
             raise ValueError("Prometheus returned a non-numeric target status") from exc
-    return [target_health(job, targets[job]) for job in PROMETHEUS_JOBS]
+    expected = {"scoring-worker": settings.expected_scoring_workers}
+    return [target_health(job, targets[job], expected.get(job, 0)) for job in PROMETHEUS_JOBS]
 
 
 def overall_service_status(services: list[dict[str, Any]]) -> str:
@@ -154,8 +157,10 @@ async def get_service_health(_: User = Depends(monitor_reader)):
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         log.warning("prometheus_service_health_unavailable", extra={"ctx": {
             "error_type": type(exc).__name__}})
+        # Prometheus did not answer, so it is down; the workers it reports on are
+        # unknown (they may well still be scoring).
         workers = [target_health(job, []) for job in PROMETHEUS_JOBS]
-        prometheus_status = "unknown"
+        prometheus_status = "unhealthy"
 
     services = [
         {"name": name, "label": DEPENDENCY_LABELS[name], **details}
@@ -253,9 +258,10 @@ def load_baseline() -> dict[str, Any] | None:
 
 async def recent_rows(window: int) -> list[dict[str, Any]]:
     rows = await state.db.rfetch(
-        """SELECT status, features, calibrated_prob, risk_level, model_version,
-                  validation_errors, scored_at
-           FROM scoring_results ORDER BY scored_at DESC LIMIT $1""", window)
+        """SELECT s.status, s.features, s.calibrated_prob, s.risk_level, s.model_version,
+                  s.validation_errors, s.scored_at, t.txn_time
+           FROM scoring_results s LEFT JOIN transactions t ON t.txn_id = s.txn_id
+           ORDER BY s.scored_at DESC LIMIT $1""", window)
     return [dict(row) for row in rows]
 
 
@@ -284,6 +290,7 @@ def build_report(lineage: dict[str, Any], rows: list[dict[str, Any]]) -> dict[st
         [row["features"] for row in scored],
         [row["calibrated_prob"] for row in current],
         [row["risk_level"] for row in current],
+        window_hours=coverage_hours(row.get("txn_time") for row in scored),
     )
     times = [row["scored_at"] for row in rows if row.get("scored_at") is not None]
     report.update({

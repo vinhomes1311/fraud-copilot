@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from analyst_api.auth import User
 from analyst_api.routes.admin import ThresholdUpdate, get_threshold, put_threshold, queue_stats
-from analyst_api.routes.ingest import get_result, ingest_transaction
+from analyst_api.routes.ingest import get_result, ingest_fault_lab_transaction, ingest_transaction
 from analyst_api.state import state
 from fraud_common.schemas import Role
 
@@ -88,6 +88,60 @@ async def test_ingest_drops_is_fraud_label_leak():
         assert raw_payload["amt"] == 50.0
     finally:
         state.redis, state.ml_queue, state.settings = prev_redis, prev_queue, prev_settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", [1, 0])
+async def test_fault_lab_label_leak_is_stripped_and_reported(label):
+    req = make_request(json_data={"trans_num": "ignored", "amt": 42.5, "is_fraud": label})
+
+    mock_redis = AsyncMock()
+    mock_redis.zcard = AsyncMock(return_value=0)
+    mock_redis.set = AsyncMock(return_value=True)
+    mock_queue = MagicMock()
+    mock_queue.ready = "ml_jobs:ready"
+    mock_queue.publish = AsyncMock()
+    mock_settings = MagicMock()
+    mock_settings.max_ml_queue_depth = 5000
+    mock_settings.enable_fault_lab = True
+
+    prev = state.redis, state.ml_queue, state.settings
+    state.redis, state.ml_queue, state.settings = mock_redis, mock_queue, mock_settings
+    try:
+        res = await ingest_fault_lab_transaction(req)
+        assert res["status"] == "QUEUED"
+        assert res["txn_id"].startswith("fault-lab-")
+        assert res["label_leak_dropped"] is True
+        assert res["leaked_label"] == label
+        raw_payload = mock_queue.publish.call_args[0][0].payload["raw"]
+        assert "is_fraud" not in raw_payload
+        assert raw_payload["amt"] == 42.5
+    finally:
+        state.redis, state.ml_queue, state.settings = prev
+
+
+@pytest.mark.asyncio
+async def test_fault_lab_without_label_does_not_report_leak():
+    req = make_request(json_data={"amt": 42.5})
+
+    mock_redis = AsyncMock()
+    mock_redis.zcard = AsyncMock(return_value=0)
+    mock_redis.set = AsyncMock(return_value=True)
+    mock_queue = MagicMock()
+    mock_queue.ready = "ml_jobs:ready"
+    mock_queue.publish = AsyncMock()
+    mock_settings = MagicMock()
+    mock_settings.max_ml_queue_depth = 5000
+    mock_settings.enable_fault_lab = True
+
+    prev = state.redis, state.ml_queue, state.settings
+    state.redis, state.ml_queue, state.settings = mock_redis, mock_queue, mock_settings
+    try:
+        res = await ingest_fault_lab_transaction(req)
+        assert res["status"] == "QUEUED"
+        assert "label_leak_dropped" not in res
+    finally:
+        state.redis, state.ml_queue, state.settings = prev
 
 
 @pytest.mark.asyncio

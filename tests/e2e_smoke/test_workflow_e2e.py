@@ -250,6 +250,23 @@ async def test_entire_workflow(monkeypatch, provider):
                     assert after_feedback['actions'] == original_brief['actions']
                     assert (await get_case(medium_case, 'lead'))['brief_feedback'] == {'useful': True, 'note': None}
 
+                    reviews_path = '/api/v1/cases/brief-reviews'
+                    assert (await http.get(reviews_path, headers=headers['admin'])).status_code == 403
+                    for useful, role, reviewer, expected_note in (
+                        (True, 'analyst', 'lead1', None),
+                        (False, 'lead', 'analyst1', 'Needs more detail.'),
+                    ):
+                        response = await http.get(reviews_path, headers=headers[role], params={'useful': useful})
+                        assert response.status_code == 200, response.text
+                        reviews = response.json()
+                        assert (reviews['useful_count'], reviews['not_useful_count']) == (1, 1)
+                        selected, = reviews['items']
+                        assert selected['case_id'] == medium_case and selected['brief_version'] == version
+                        assert selected['current_version'] is True and selected['reviewer'] == reviewer
+                        assert selected['note'] == expected_note
+                    response = await http.get(reviews_path, headers=headers['analyst'], params={'limit': 1, 'offset': 1})
+                    assert response.json() == {'useful_count': 1, 'not_useful_count': 1, 'items': []}
+
                     response = await http.post(f'/api/v1/cases/{high_case}/resolve',
                         headers=headers['analyst'], json={'decision': 'CLOSE'})
                     assert response.status_code == 403
@@ -283,6 +300,10 @@ async def test_entire_workflow(monkeypatch, provider):
                     assert (await http.put(feedback_path, headers=headers['analyst'], json=vote)).status_code == 409
                     assert await state.db.rfetchval('SELECT count(*) FROM brief_feedback WHERE case_id=$1',
                                                     medium_case) == 2
+                    earlier = await http.get(reviews_path, headers=headers['lead'], params={'useful': False})
+                    assert earlier.status_code == 200, earlier.text
+                    selected, = earlier.json()['items']
+                    assert selected['brief_version'] == version and selected['current_version'] is False
                     saved_score = (case['calibrated_prob'], case['risk_level'])
                     if provider == 'api':
                         fail_llm = True

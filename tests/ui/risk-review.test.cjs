@@ -276,6 +276,27 @@ test('demo reset asks for confirmation and restarts replay through the reset end
   assert.equal(messages[0], 'Deleted 3 demo transactions and 2 cases; replay restarted');
 });
 
+test('system scoring errors are shown in plain language without Python exception details', () => {
+  const app = readFileSync(resolve(root, 'static/app.js'), 'utf8');
+  const formatterCode = app.slice(
+    app.indexOf('function renderValidationErrors('),
+    app.indexOf('\nfunction renderProbabilityBar('),
+  );
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
+  const titleCase = (value) => String(value || "").replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
+  const render = vm.runInNewContext(`${formatterCode}; renderValidationErrors`, { escapeHtml, titleCase });
+  const html = render([{
+    field: "_system",
+    msg: "scoring failed after retries: InjectedFault('injected ML service failure (rate=1)')",
+  }]);
+
+  assert.match(html, /Scoring service/);
+  assert.match(html, /sent to Manual Review/);
+  assert.match(html, /Fault Injection is simulating an ML service outage/);
+  assert.doesNotMatch(html, /InjectedFault|rate=1|_system/);
+});
+
 const jsonResponse = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 
 function openDashboard({ session = new Map(), local = new Map(), hash = '', respond } = {}) {
@@ -364,6 +385,135 @@ test('case drawer integrates the new sections and copies the full ID without cha
   assert.equal(requests.length, 1);
   assert.equal(requests[0].path, '/api/v1/cases/101');
   assert.equal(requests[0].options.method, undefined);
+});
+
+test('case review offers escalation only to analysts', async () => {
+  for (const role of ['analyst', 'risk_lead']) {
+    const analyst = role === 'analyst';
+    const actions = analyst ? [] : [{ action: 'ESCALATE', actor: 'analyst1', created_at: '2026-12-01T09:00:00Z' }];
+    const { sandbox, element } = openDashboard({ respond: (path) => {
+      if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role });
+      if (path.endsWith('/cases/101')) {
+        return jsonResponse({ ...example, case_id: 101, status: analyst ? 'OPEN' : 'ESCALATED', actions });
+      }
+      return jsonResponse({ items: [], total: 0 });
+    } });
+    await element('#login-form').handlers.submit({
+      preventDefault() {}, currentTarget: { username: role, password: 'synthetic' },
+    });
+    await sandbox.openDetail(101);
+
+    const html = element('#detail-content').innerHTML;
+    assert.match(html, /data-action="CONFIRMED_FRAUD"/);
+    if (analyst) {
+      assert.match(html, /data-action="ESCALATE">Escalate to Risk Lead/);
+      assert.match(html, /data-action="NEEDS_MORE_INFO">Need more info/);
+      assert.match(html, /send this case to a Risk Lead/);
+    } else {
+      assert.match(html, /data-action="RETURN">Need more info/);
+      assert.doesNotMatch(html, /data-action="ESCALATE"|data-action="NEEDS_MORE_INFO"|send this case to a Risk Lead/);
+      assert.match(html, /Decision history[\s\S]*Escalated to Risk Lead/);
+    }
+  }
+});
+
+test('Risk Lead uses the case note and return endpoints for review actions', async () => {
+  let caseStatus = 'OPEN';
+  const { sandbox, element, requests } = openDashboard({ respond: (path) => {
+    if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role: 'risk_lead' });
+    if (path.endsWith('/cases/101')) return jsonResponse({ ...example, case_id: 101, status: caseStatus, actions: [] });
+    return jsonResponse({});
+  } });
+  sandbox.window.history.back = () => sandbox.clearCaseRoute();
+  await element('#login-form').handlers.submit({
+    preventDefault() {}, currentTarget: { username: 'lead1', password: 'synthetic' },
+  });
+  await sandbox.openDetail(101);
+  assert.doesNotMatch(element('#detail-content').innerHTML, /Need more info/);
+  element('#decision-note').value = 'Check the transaction history.';
+  await sandbox.actOnCase('NOTE');
+
+  caseStatus = 'ESCALATED';
+  await sandbox.openDetail(101);
+  assert.match(element('#detail-content').innerHTML, /data-action="RETURN">Need more info/);
+  await sandbox.actOnCase('RETURN');
+
+  const writes = requests.filter(({ path, options }) => path.includes('/cases/101/') && options.method === 'POST');
+  assert.deepEqual(writes.map(({ path, options }) => [path, JSON.parse(options.body)]), [
+    ['/api/v1/cases/101/notes', { action: 'NOTE', note: 'Check the transaction history.' }],
+    ['/api/v1/cases/101/resolve', { decision: 'RETURN', note: 'Check the transaction history.' }],
+  ]);
+});
+
+test('Risk Overview shows the decision breakdown only to Risk Leads', async () => {
+  const html = readFileSync(resolve(root, 'static/index.html'), 'utf8');
+  const [markup] = html.match(/<article[^>]*\bdashboard-ml-decision-panel\b[^>]*>/);
+  const [, roles] = markup.match(/data-roles="([^"]+)"/);
+  assert.match(markup, /\bhidden\b/);
+  for (const role of ['analyst', 'risk_lead']) {
+    const { sandbox, element } = openDashboard({ respond: (path) => {
+      if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role });
+      if (path.endsWith('/cases/analytics/dashboard')) {
+        return jsonResponse({ decision_breakdown: [{ risk_level: 'HIGH', action: 'ESCALATE', decision_count: 4 }] });
+      }
+      return jsonResponse({});
+    } });
+    const panel = element('.dashboard-ml-decision-panel');
+    panel.dataset = { roles };
+    panel.classList.add('hidden');
+    sandbox.document.querySelectorAll = (selector) => selector === '[data-roles]' ? [panel] : [];
+    await element('#login-form').handlers.submit({
+      preventDefault() {}, currentTarget: { username: role, password: 'synthetic' },
+    });
+    await new Promise(setImmediate);
+    assert.equal(panel.classList.contains('hidden'), role !== 'risk_lead');
+    const chart = element('#dashboard-decision-breakdown').innerHTML;
+    if (role === 'risk_lead') assert.match(chart, /High Risk: 4 decisions/);
+    else assert.equal(chart, '');
+  }
+});
+
+test('Brief Reviews switches rating groups, paginates and opens the associated case', async () => {
+  const { element, requests, sandbox } = openDashboard({ respond: (path) => {
+    if (path.endsWith('/auth/login')) return jsonResponse({ access_token: 'test-token', role: 'risk_lead' });
+    if (path.endsWith('/cases/101')) return jsonResponse({ ...example, case_id: 101, actions: [] });
+    if (path.includes('/cases/brief-reviews?')) {
+      const params = new URL(path, 'http://localhost').searchParams;
+      const useful = params.get('useful') === 'true';
+      const row = { ...example, case_id: 101, run_number: 12, reviewed_at: '2026-12-01T09:00:00Z',
+        reviewer: useful ? 'lead1' : 'analyst1', current_version: useful,
+        note: useful ? 'Clear checklist' : '<b>Too vague</b>' };
+      return jsonResponse({ useful_count: 51, not_useful_count: 1, items: [row] });
+    }
+    return jsonResponse({ items: [], total: 0 });
+  } });
+  await element('#login-form').handlers.submit({
+    preventDefault() {}, currentTarget: { username: 'lead1', password: 'synthetic' },
+  });
+  element('#brief-reviews-nav').handlers.click();
+  await new Promise(setImmediate);
+  assert.equal(element('#page-title').textContent, 'Brief Reviews');
+  assert.equal(element('#brief-reviews-content').classList.contains('hidden'), false);
+  assert.equal(element('#brief-reviews-useful-count').textContent, '(51)');
+  assert.equal(element('#brief-reviews-not-useful-count').textContent, '(1)');
+  assert.match(element('#brief-reviews-body').innerHTML, /lead1[\s\S]*Clear checklist/);
+  await element('#brief-reviews-next').handlers.click();
+  assert.match(requests.at(-1).path, /useful=true&limit=50&offset=50$/);
+  assert.equal(element('#brief-reviews-page').textContent, '2 / 2');
+
+  await element('#brief-reviews-not-useful').handlers.click();
+  assert.match(requests.at(-1).path, /useful=false&limit=50&offset=0$/);
+  assert.equal(element('#brief-reviews-not-useful').classList.contains('active'), true);
+  assert.equal(element('#brief-reviews-next').disabled, true);
+  const html = element('#brief-reviews-body').innerHTML;
+  assert.match(html, /Previous brief version[\s\S]*analyst1[\s\S]*&lt;b&gt;Too vague&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /Clear checklist|<b>Too vague/);
+  await element('#brief-reviews-body').handlers.click({
+    target: { closest: () => ({ dataset: { reviewedCase: '101' } }) },
+  });
+  assert.equal(requests.at(-1).path, '/api/v1/cases/101');
+  assert.equal(element('#detail-panel').classList.contains('open'), true);
+  sandbox.closeDetail(false);
 });
 
 test('login survives a page reload and the case drawer and polling reconnect', async () => {
@@ -487,13 +637,17 @@ test('admin monitoring honors its polling interval during simulator replay', asy
   now += 25000;
   receiveSimulatorState({ ...simulator, offset: 20 });
   await new Promise(setImmediate);
+  // The latency/throughput charts (5 s) and headline KPIs (10 s) poll by design;
+  // the heavier panels (pipeline, drift, performance) keep their 60 s interval.
   assert.deepEqual(requests.slice(afterLogin).map(({ path }) => path), [
     '/api/v1/monitoring/services', '/api/v1/admin/queues',
+    '/api/v1/cases/analytics/ml-operations?window_minutes=60&chart_minutes=15',
+    '/api/v1/cases/analytics/operations-summary',
   ]);
 
   const beforeManualRefresh = requests.length;
   await element('#refresh-button').handlers.click({ type: 'click' });
-  assert.equal(requests.length - beforeManualRefresh, 6);
+  assert.equal(requests.length - beforeManualRefresh, 7);   // includes the KPI summary
 });
 
 test('model details show input data, prompt and playbook versions for traceability', () => {

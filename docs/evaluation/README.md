@@ -125,6 +125,7 @@ Gửi giao dịch thật qua gateway, mỗi loại lỗi 10 giao dịch. Yêu c�
 - Mỗi lỗi đầu vào ghi đúng trường bị sai; lỗi dịch vụ ghi `_system`.
 - **Đối chứng:** 20 giao dịch hợp lệ được chấm bình thường. 20 giao dịch hợp lệ có kèm `is_fraud` cũng được chấm bình thường, vì API đã bỏ nhãn trước khi đưa vào chấm (`fraud_label_leak_dropped_total` = 20).
 - Các phần lỗi đầu vào được chạy hai lần, cả hai lần đều 220/220.
+- **Tiêm leakage trên demo:** mục Fault Injection có loại lỗi *Label leakage* gửi giao dịch hợp lệ kèm `is_fraud`. Response của API báo `label_leak_dropped: true`, payload trong hàng đợi không còn nhãn (kiểm tra tự động trong `test_fault_lab_label_leak_is_stripped_and_reported`), và giao dịch được chấm như khi không có nhãn.
 
 ## 5. Phát hiện lúc chạy với nhãn về trễ
 

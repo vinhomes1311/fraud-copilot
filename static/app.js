@@ -16,13 +16,18 @@ const state = {
   cases: [],
   classifications: [],
   manualReviewItems: [],
+  manualReviewHistoryItems: [],
   manualReviewDrafts: new Map(),
+  manualReviewTab: "pending",
   manualReviewPage: 0,
   manualReviewTotal: 0,
+  manualReviewHistoryTotal: 0,
   manualReviewRequestId: 0,
   manualReviewPollTimer: null,
   caseRequestId: 0,
   classificationRequestId: 0,
+  briefReviewsRequestId: 0,
+  briefReviewsUseful: true,
   selected: null,
   detailRouteActive: false,
   view: "dashboard",
@@ -55,6 +60,9 @@ const state = {
     queueLoadedAt: 0,
     queueLoading: false,
     mlOperationsLoadedAt: 0,
+    mlOperationsLoading: false,
+    kpisLoadedAt: 0,
+    kpisLoading: false,
     drift: { loadedAt: 0, loading: false },
     performance: { loadedAt: 0, loading: false },
   },
@@ -67,6 +75,21 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => 
 const titleCase = (value) => String(value || "").replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 const riskClass = (risk) => String(risk || "").toLowerCase();
 const formatProbability = (value) => escapeHtml(window.RiskReview.probability(value));
+
+function renderValidationErrors(errors, emptyMessage = "No validation details were recorded.") {
+  if (!Array.isArray(errors) || errors.length === 0) {
+    return `<p class="muted">${escapeHtml(emptyMessage)}</p>`;
+  }
+  return `<ul class="validation-error-list">${errors.map((error) => {
+    const field = String(error?.field || "Data");
+    const message = String(error?.msg || "Invalid value");
+    if (field === "_system" && /scoring failed after retries/i.test(message)) {
+      const injected = /injected ML service failure/i.test(message);
+      return `<li class="system-validation-error"><b>Scoring service</b><span>Could not score this transaction after repeated attempts. It was sent to Manual Review.</span>${injected ? "<small>Fault Injection is simulating an ML service outage.</small>" : ""}</li>`;
+    }
+    return `<li><b>${escapeHtml(titleCase(field))}</b><span>${escapeHtml(message)}</span></li>`;
+  }).join("")}</ul>`;
+}
 
 function renderProbabilityBar(className, value) {
   const probability = window.RiskReview.probabilityValue(value);
@@ -204,10 +227,11 @@ function animateCurrentView() {
   }
   const views = {
     dashboard: ["#dashboard-content", ".dashboard-intro, .dashboard-kpi, .dashboard-panel"],
-    "admin-monitoring": ["#admin-monitoring-content", ".section-heading, .dashboard-panel"],
+    "admin-monitoring": ["#admin-monitoring-content", ".section-heading, .dashboard-kpi, .dashboard-panel"],
     review: ["#review-content", "#review-kpi-grid > .kpi-card, .section-heading, .queue-card"],
     analytics: ["#review-content", "#analytics-kpi-grid > .kpi-card, .section-heading, .queue-card, .decision-summary-card"],
     classifications: ["#classifications-content", ".section-heading, .queue-card"],
+    "brief-reviews": ["#brief-reviews-content", ".section-heading, .queue-card"],
     "manual-review": ["#manual-review-content", ".section-heading"],
     "fault-lab": ["#fault-lab-content", ".section-heading, .queue-card"],
     accounts: ["#accounts-content", ".section-heading, .queue-card"],
@@ -274,6 +298,10 @@ function startSimulatorPolling() {
   if (state.simulatorPollTimer !== null) return;
   if (state.user?.role !== "admin") return;
   state.simulatorPollTimer = setInterval(() => {
+    if (state.token && state.view === "admin-monitoring") {
+      void loadMlOperations();
+      void loadOperationsKpis();
+    }
     void syncSimulatorState().catch((error) => {
       if (state.simulatorSyncError !== error.message) showToast(error.message);
       state.simulatorSyncError = error.message;
@@ -425,6 +453,7 @@ async function saveBriefFeedback(event, item, container) {
       mountBriefFeedback(container, item);
       container.querySelector("[data-edit-feedback]")?.focus();
     }
+    if (state.view === "brief-reviews") void loadBriefReviews();
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -738,7 +767,10 @@ function renderMlSeriesChart(host, series, rows, windowMinutes, stepSeconds) {
 }
 function renderMlOperationsChart(metrics) {
   const host = $("#dashboard-ml-operations-chart");
-  const windowMinutes = Number(metrics.window_minutes) || 60;
+  // Charts refresh every few seconds; do not redraw under the pointer, which would
+  // close the tooltip the user is reading. The next refresh after leaving redraws.
+  if (host.matches(":hover") && host.querySelector("svg")) return;
+  const windowMinutes = Number(metrics.chart_minutes) || Number(metrics.window_minutes) || 15;
   const valid = (point) => Number.isFinite(Number(point.timestamp)) && Number.isFinite(Number(point.value));
   host.innerHTML = ML_CHART_SERIES.map((series) => `<div class="ml-series-chart" data-series="${series.id}"></div>`).join("");
   ML_CHART_SERIES.forEach((series) => {
@@ -757,10 +789,15 @@ function renderProcessingLatency(metrics) {
     ? `Core processing target: ≤ 500 ms · ${scored.toLocaleString("en-US")} scored transactions`
     : "Core processing target: ≤ 500 ms · no scored transactions in the last 60 minutes";
 }
+// Latency/throughput charts follow live traffic like "Cases per Second".
+const ML_OPERATIONS_REFRESH_MS = 5000;
 async function loadMlOperations(force = false) {
-  if (!force && Date.now() - state.monitoring.mlOperationsLoadedAt < MONITORING_REFRESH_MS) return;
+  const panel = state.monitoring;
+  if (panel.mlOperationsLoading) return;
+  if (!force && Date.now() - panel.mlOperationsLoadedAt < ML_OPERATIONS_REFRESH_MS) return;
+  panel.mlOperationsLoading = true;
   try {
-    const metrics = await api("/cases/analytics/ml-operations?window_minutes=60");
+    const metrics = await api("/cases/analytics/ml-operations?window_minutes=60&chart_minutes=15");
     if (state.view === "admin-monitoring") {
       renderProcessingLatency(metrics);
       renderMlOperationsChart(metrics);
@@ -771,7 +808,8 @@ async function loadMlOperations(force = false) {
       showToast(error.message);
     }
   } finally {
-    state.monitoring.mlOperationsLoadedAt = Date.now();
+    panel.mlOperationsLoadedAt = Date.now();
+    panel.mlOperationsLoading = false;
   }
 }
 const MONITORING_REFRESH_MS = 60000;
@@ -822,7 +860,12 @@ function renderDrift(report, prefix = "dashboard") {
       <strong title="Population Stability Index">${psi(item.psi)}</strong>${driftPill(item.status)}
     </article>`;
   }).join("");
+  const coverage = report.coverage || {};
+  const coverageNote = coverage.sufficient === false
+    ? `<p class="drift-coverage-note">The window covers only ${escapeHtml(Number(coverage.hours || 0).toLocaleString("en-US", { maximumFractionDigits: 1 }))} h of transaction time. Drift is judged once it covers at least ${escapeHtml(String(coverage.min_hours || 24))} h, because a few hours of traffic never matches a full-day baseline (hour of day, category mix). PSI values below are indicative only.</p>`
+    : "";
   $(`#${prefix}-drift`).innerHTML = `
+    ${coverageNote}
     <div class="drift-summary">
       <div><small>Score distribution (PSI)</small><strong>${psi(score.psi)}</strong>${driftPill(score.status)}</div>
       <div><small>Review rate · expected → live</small><strong>${driftPercent(review.expected_rate)} → ${driftPercent(review.actual_rate)}</strong><span>Medium + High share of scored traffic</span></div>
@@ -914,27 +957,52 @@ async function releaseLabels() {
     button.disabled = false;
   }
 }
-function renderDashboard(data) {
-  const summary = data.summary || {};
+// The four headline KPIs; prefix "dashboard" = Risk Overview, "monitoring" = System Monitoring.
+function renderOperationsKpis(summary, prefix) {
   const total = Number(summary.total_scored) || 0;
   const high = Number(summary.high_open) || 0;
   const medium = Number(summary.medium_open) || 0;
   const formatter = new Intl.NumberFormat("en-US");
-  $("#dashboard-total").textContent = formatter.format(total);
-  $("#dashboard-total-subtitle").textContent = `${formatter.format(Number(summary.scored_last_hour) || 0)} transactions in the last 60 minutes`;
-  $("#dashboard-high").textContent = formatter.format(high);
-  $("#dashboard-high-subtitle").textContent = `${formatter.format(Number(summary.high_open_last_hour) || 0)} new cases in the last 60 minutes`;
-  $("#dashboard-medium").textContent = formatter.format(medium);
-  $("#dashboard-medium-subtitle").textContent = "Open medium-risk cases awaiting review";
-  $("#dashboard-review-rate").textContent = total
+  $(`#${prefix}-total`).textContent = formatter.format(total);
+  $(`#${prefix}-total-subtitle`).textContent = `${formatter.format(Number(summary.scored_last_hour) || 0)} transactions in the last 60 minutes`;
+  $(`#${prefix}-high`).textContent = formatter.format(high);
+  $(`#${prefix}-high-subtitle`).textContent = `${formatter.format(Number(summary.high_open_last_hour) || 0)} new cases in the last 60 minutes`;
+  $(`#${prefix}-medium`).textContent = formatter.format(medium);
+  $(`#${prefix}-medium-subtitle`).textContent = "Open medium-risk cases awaiting review";
+  $(`#${prefix}-review-rate`).textContent = total
     ? `${((high + medium) / total * 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`
     : "—";
+}
+const OPERATIONS_KPI_REFRESH_MS = 10000;
+async function loadOperationsKpis(force = false) {
+  const panel = state.monitoring;
+  if (panel.kpisLoading) return;
+  if (!force && Date.now() - panel.kpisLoadedAt < OPERATIONS_KPI_REFRESH_MS) return;
+  panel.kpisLoading = true;
+  try {
+    const data = await api("/cases/analytics/operations-summary");
+    if (state.view === "admin-monitoring") renderOperationsKpis(data.summary || {}, "monitoring");
+  } catch (error) {
+    if (state.view === "admin-monitoring") showToast(error.message);
+  } finally {
+    panel.kpisLoadedAt = Date.now();
+    panel.kpisLoading = false;
+  }
+}
+function renderDashboard(data) {
+  const summary = data.summary || {};
+  const high = Number(summary.high_open) || 0;
+  const medium = Number(summary.medium_open) || 0;
+  const formatter = new Intl.NumberFormat("en-US");
+  renderOperationsKpis(summary, "dashboard");
   const reviewCount = Number(summary.open_count ?? high + medium) || 0;
   const navCount = $("#review-nav-count");
   navCount.textContent = formatter.format(reviewCount);
   navCount.classList.toggle("hidden", reviewCount === 0);
-  renderDecisionBreakdown(data.decision_breakdown || []);
-  if (state.user?.role === "risk_lead") void loadDrift(!$("#overview-drift .drift-summary"));
+  if (state.user?.role === "risk_lead") {
+    renderDecisionBreakdown(data.decision_breakdown || []);
+    void loadDrift(!$("#overview-drift .drift-summary"));
+  }
 
   const cases = data.recent_cases || [];
   $("#dashboard-recent-cases").innerHTML = cases.length
@@ -1063,6 +1131,7 @@ async function loadAdminMonitoring(force = false) {
       loadAdminPipeline(force),
       loadAdminQueues(force),
       loadMlOperations(force),
+      loadOperationsKpis(force),
       loadDrift(force),
       loadPerformance(force),
     ]);
@@ -1082,7 +1151,9 @@ async function loadDashboard() {
     if (state.view === "dashboard") renderDashboard(data);
   } catch (error) {
     if (state.view === "dashboard") {
-      $("#dashboard-decision-breakdown").innerHTML = `<p class="dashboard-empty">Unable to load overview data: ${escapeHtml(error.message)}</p>`;
+      if (state.user?.role === "risk_lead") {
+        $("#dashboard-decision-breakdown").innerHTML = `<p class="dashboard-empty">Unable to load overview data: ${escapeHtml(error.message)}</p>`;
+      }
       showToast(error.message);
     }
   } finally {
@@ -1233,6 +1304,52 @@ async function loadClassifications() {
     showToast(error.message);
   }
 }
+async function loadBriefReviews() {
+  const requestId = ++state.briefReviewsRequestId;
+  const useful = state.briefReviewsUseful;
+  const offset = state.page * state.pageSize;
+  const body = $("#brief-reviews-body");
+  const count = $("#brief-reviews-count");
+  for (const [id, selected] of [["#brief-reviews-useful", useful], ["#brief-reviews-not-useful", !useful]]) {
+    $(id).classList.toggle("active", selected);
+    $(id).setAttribute("aria-pressed", String(selected));
+  }
+  $("#brief-reviews-prev").disabled = $("#brief-reviews-next").disabled = true;
+  body.innerHTML = `<tr><td colspan="6" class="loading">Loading reviews…</td></tr>`;
+  count.textContent = "Loading reviews…";
+  const params = new URLSearchParams({ useful: String(useful), limit: String(state.pageSize), offset: String(offset) });
+  const isCurrent = () => requestId === state.briefReviewsRequestId && state.view === "brief-reviews" && state.token;
+  try {
+    const { items, useful_count, not_useful_count } = await api(`/cases/brief-reviews?${params}`);
+    if (!isCurrent()) return;
+    $("#brief-reviews-useful-count").textContent = `(${useful_count.toLocaleString()})`;
+    $("#brief-reviews-not-useful-count").textContent = `(${not_useful_count.toLocaleString()})`;
+    state.total = useful ? useful_count : not_useful_count;
+    if (state.page > 0 && offset >= state.total) {
+      state.page = Math.max(0, Math.ceil(state.total / state.pageSize) - 1);
+      return loadBriefReviews();
+    }
+    body.innerHTML = items.length ? items.map((item) => {
+      const caseNumber = escapeHtml(item.run_number ?? item.case_id);
+      return `<tr>
+        <td><b class="case-id">#${caseNumber}</b><div class="txn">${escapeHtml(item.txn_id)}</div>
+          ${item.current_version ? "" : '<div class="txn">Previous brief version</div>'}</td>
+        <td><span class="risk risk-${escapeHtml(riskClass(item.risk_level))}">${escapeHtml(titleCase(item.risk_level))}</span></td>
+        <td>${escapeHtml(item.reviewer)}</td>
+        <td>${escapeHtml(formatLocalTime(item.reviewed_at))}</td>
+        <td class="brief-review-note">${escapeHtml(item.note || "—")}</td>
+        <td><button class="secondary-button" type="button" data-reviewed-case="${escapeHtml(item.case_id)}" aria-label="Open case #${caseNumber}">Open case</button></td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="6" class="empty">No ${useful ? "Useful" : "Not useful"} reviews yet.</td></tr>`;
+    count.textContent = items.length ? `${offset + 1}–${offset + items.length} of ${state.total.toLocaleString()} reviews` : "0 reviews";
+    renderPagination("#brief-reviews-page", "#brief-reviews-prev", "#brief-reviews-next");
+  } catch (error) {
+    if (!isCurrent()) return;
+    body.innerHTML = `<tr><td colspan="6" class="empty">Could not load brief reviews: ${escapeHtml(error.message)}</td></tr>`;
+    count.textContent = "Could not load reviews.";
+  }
+}
+
 function loadCurrentView({ forceMonitoring = true } = {}) {
   if (!state.token || !canOpenView(state.view)) return;
   if (state.view === "dashboard") return loadDashboard();
@@ -1241,6 +1358,7 @@ function loadCurrentView({ forceMonitoring = true } = {}) {
   if (state.view === "login-history") return loadLoginHistory();
   if (state.view === "audit-log") return loadAuditLog();
   if (state.view === "classifications") return loadClassifications();
+  if (state.view === "brief-reviews") return loadBriefReviews();
   if (state.view === "manual-review") return loadManualReview();
   if (state.view === "fault-lab") return renderFaultLabResult();
   return loadCases();
@@ -1250,6 +1368,7 @@ const VIEW_ROLES = {
   review: ["analyst", "risk_lead"],
   analytics: ["analyst", "risk_lead"],
   classifications: ["analyst", "risk_lead"],
+  "brief-reviews": ["analyst", "risk_lead"],
   "manual-review": ["analyst", "risk_lead"],
   "fault-lab": ["admin"],
   "admin-monitoring": ["admin"],
@@ -1271,6 +1390,7 @@ function setView(view) {
   const adminMonitoring = view === "admin-monitoring";
   const analytics = view === "analytics";
   const classifications = view === "classifications";
+  const briefReviews = view === "brief-reviews";
   const manualReview = view === "manual-review";
   const faultLab = view === "fault-lab";
   const accounts = view === "accounts";
@@ -1290,6 +1410,7 @@ function setView(view) {
   $("#review-nav").classList.toggle("active", view === "review");
   $("#analytics-nav").classList.toggle("active", analytics);
   $("#classifications-nav").classList.toggle("active", classifications);
+  $("#brief-reviews-nav").classList.toggle("active", briefReviews);
   $("#manual-review-nav").classList.toggle("active", manualReview);
   $("#fault-lab-nav").classList.toggle("active", faultLab);
   const pageTitles = {
@@ -1297,6 +1418,7 @@ function setView(view) {
     review: "Review Queue",
     analytics: "Risk Analytics",
     classifications: "Decision History",
+    "brief-reviews": "Brief Reviews",
     "manual-review": "Manual Review",
     "fault-lab": "Fault Injection",
     "admin-monitoring": "System Monitoring",
@@ -1315,8 +1437,10 @@ function setView(view) {
   $("#audit-log-content").classList.toggle("hidden", !auditLog);
   $("#review-content").classList.toggle("hidden", !["review", "analytics"].includes(view));
   $("#classifications-content").classList.toggle("hidden", !classifications);
+  $("#brief-reviews-content").classList.toggle("hidden", !briefReviews);
   $("#manual-review-content").classList.toggle("hidden", !manualReview);
   $("#fault-lab-content").classList.toggle("hidden", !faultLab);
+  if (manualReview) renderManualReview();
   const leadQueue = analytics && state.user?.role === "risk_lead";
   $("#queue-title").textContent = leadQueue
     ? "Escalated Cases"
@@ -1452,15 +1576,21 @@ function renderFaultLabResult() {
     return;
   }
   const errors = Array.isArray(result.validation_errors) ? result.validation_errors : [];
+  const probability = typeof result.calibrated_prob === "number"
+    ? `${(result.calibrated_prob * 100).toFixed(2)}%` : "—";
   host.innerHTML = `
     <dl>
       <dt>txn_id</dt><dd>${escapeHtml(result.txn_id || "—")}</dd>
       <dt>trace_id</dt><dd>${escapeHtml(result.trace_id || "—")}</dd>
       <dt>status</dt><dd>${escapeHtml(result.status || "QUEUED")}</dd>
       <dt>risk_level</dt><dd>${escapeHtml(result.risk_level || "—")}</dd>
+      <dt>fraud probability</dt><dd>${escapeHtml(probability)}</dd>
     </dl>
-    <b>Validation errors</b>
-    <pre>${escapeHtml(errors.length ? JSON.stringify(errors, null, 2) : "[]")}</pre>
+    ${result.label_leak_dropped
+      ? `<p class="label-leak-message">Label leakage blocked: the API removed <code>is_fraud = ${escapeHtml(String(result.leaked_label))}</code> before queueing, so the model scored this transaction without it.</p>`
+      : ""}
+    <b>Scoring feedback</b>
+    ${renderValidationErrors(errors, "No scoring errors.")}
     ${result.status === "MANUAL_FALLBACK_UNSCORED"
       ? `<p class="manual-fallback-message">This transaction was routed to Manual Review. <button class="secondary-button" type="button" data-open-manual-review>Open Manual Review</button></p>`
       : ""}
@@ -1513,18 +1643,58 @@ async function saveFaultInjectionConfig(clear = false) {
   }
 }
 function renderManualReview() {
-  const items = state.manualReviewItems;
   const list = $("#manual-review-list");
+  const historyView = state.manualReviewTab === "history";
+  $("#manual-review-pending-tab").classList.toggle("active", !historyView);
+  $("#manual-review-history-tab").classList.toggle("active", historyView);
+  $("#manual-review-pending-tab").setAttribute("aria-selected", String(!historyView));
+  $("#manual-review-history-tab").setAttribute("aria-selected", String(historyView));
+  const items = historyView ? state.manualReviewHistoryItems : state.manualReviewItems;
+  const total = historyView ? state.manualReviewHistoryTotal : state.manualReviewTotal;
+  if (historyView) {
+    list.innerHTML = items.length ? items.map((item) => {
+      const received = item.created_at ? new Date(item.created_at).toLocaleString("vi-VN") : "—";
+      return `<article class="manual-review-item" data-manual-history-case="${escapeHtml(item.case_id)}">
+        <header><div><b>Case #${escapeHtml(item.case_id)} · ${escapeHtml(item.txn_id)}</b><small>Reviewed ${escapeHtml(received)} · Trace ${escapeHtml(item.trace_id || "—")}</small></div><span class="status status-${escapeHtml(String(item.status || "OPEN").toLowerCase())}">${escapeHtml(titleCase(item.status || "OPEN"))}</span></header>
+        <div class="manual-review-errors"><b>Scoring feedback</b>${renderValidationErrors(item.validation_errors)}</div>
+        <details><summary>Transaction data</summary><pre>${escapeHtml(JSON.stringify(item.transaction || {}, null, 2))}</pre></details>
+        <div class="manual-review-actions">
+          <label>Risk level
+            <select data-manual-history-risk>
+              <option value="LOW"${item.risk_level === "LOW" ? " selected" : ""}>Low</option><option value="MEDIUM"${item.risk_level === "MEDIUM" ? " selected" : ""}>Medium</option><option value="HIGH"${item.risk_level === "HIGH" ? " selected" : ""}>High</option>
+            </select>
+          </label>
+          <label>Review reason
+            <input data-manual-history-reason maxlength="2000" value="${escapeHtml(item.reason || "")}" placeholder="Explain your assessment" />
+          </label>
+          <div class="manual-history-actions"><button class="primary-button" type="button" data-update-manual-assessment>Save changes</button><button class="secondary-button" type="button" data-open-manual-case>Open case</button></div>
+        </div>
+      </article>`;
+    }).join("") : `<p class="muted">No manual assessments have been saved yet.</p>`;
+    list.querySelectorAll("[data-manual-history-case]").forEach((card) => {
+      const caseId = card.dataset.manualHistoryCase;
+      card.querySelector("[data-update-manual-assessment]").addEventListener("click", (event) =>
+        updateManualAssessment(caseId, event.currentTarget)
+      );
+      card.querySelector("[data-open-manual-case]").addEventListener("click", () => {
+        setView("review");
+        void openDetail(caseId);
+      });
+    });
+    const first = total ? state.manualReviewPage * state.pageSize + 1 : 0;
+    const last = Math.min((state.manualReviewPage + 1) * state.pageSize, total);
+    $("#manual-review-count").textContent = `${first}-${last} / ${total} reviewed`;
+    $("#manual-review-page").textContent = `${state.manualReviewPage + 1}`;
+    $("#manual-review-prev").disabled = state.manualReviewPage === 0;
+    $("#manual-review-next").disabled = last >= total;
+    return;
+  }
   list.innerHTML = items.length ? items.map((item) => {
-    const errors = Array.isArray(item.validation_errors) ? item.validation_errors : [];
-    const errorList = errors.length
-      ? `<ul>${errors.map((error) => `<li><b>${escapeHtml(error.field || "Data")}</b>: ${escapeHtml(error.msg || "Invalid value")}</li>`).join("")}</ul>`
-      : `<p class="muted">No validation details were recorded.</p>`;
     const transaction = JSON.stringify(item.transaction || {}, null, 2);
     const received = item.created_at ? new Date(item.created_at).toLocaleString(displayLocale()) : "—";
     return `<article class="manual-review-item" data-manual-review-txn="${escapeHtml(item.txn_id)}">
       <header><div><b>${escapeHtml(item.txn_id)}</b><small>Received ${escapeHtml(received)} · Trace ${escapeHtml(item.trace_id || "—")}</small></div><span class="status status-open">Unscored</span></header>
-      <div class="manual-review-errors"><b>Validation errors</b>${errorList}</div>
+      <div class="manual-review-errors"><b>Scoring feedback</b>${renderValidationErrors(item.validation_errors)}</div>
       <details><summary>Transaction data</summary><pre>${escapeHtml(transaction)}</pre></details>
       <div class="manual-review-actions">
         <label>Risk level
@@ -1578,22 +1748,38 @@ function scheduleManualReviewRefresh() {
 async function loadManualReview() {
   const requestId = ++state.manualReviewRequestId;
   try {
+    const historyView = state.manualReviewTab === "history";
     const params = new URLSearchParams({
       limit: String(state.pageSize),
       offset: String(state.manualReviewPage * state.pageSize),
     });
-    const result = await api(`/cases/manual-review/queue?${params}`);
+    const result = await api(`/cases/manual-review/${historyView ? "history" : "queue"}?${params}`);
     if (requestId !== state.manualReviewRequestId) return;
-    const previousTotal = state.manualReviewTotal;
+    const previousTotal = historyView ? state.manualReviewHistoryTotal : state.manualReviewTotal;
+    const previousItems = historyView ? state.manualReviewHistoryItems : state.manualReviewItems;
     const itemsChanged = result.total !== previousTotal
-      || (result.items || []).length !== state.manualReviewItems.length
-      || (result.items || []).some((item, index) => item.txn_id !== state.manualReviewItems[index]?.txn_id);
-    state.manualReviewItems = result.items || [];
-    state.manualReviewTotal = Number(result.total) || 0;
-    const badge = $("#manual-review-nav-count");
-    badge.textContent = new Intl.NumberFormat("en-US").format(state.manualReviewTotal);
-    badge.classList.toggle("hidden", !state.manualReviewTotal);
-    if (state.view === "manual-review" && state.manualReviewPage > 0 && state.manualReviewTotal > previousTotal) {
+      || (result.items || []).length !== previousItems.length
+      || (result.items || []).some((item, index) => {
+        const previous = previousItems[index];
+        return item.txn_id !== previous?.txn_id
+          || (historyView && (item.case_id !== previous?.case_id
+            || item.risk_level !== previous?.risk_level
+            || item.reason !== previous?.reason
+            || item.status !== previous?.status
+            || item.updated_at !== previous?.updated_at));
+      });
+    if (historyView) {
+      state.manualReviewHistoryItems = result.items || [];
+      state.manualReviewHistoryTotal = Number(result.total) || 0;
+    } else {
+      state.manualReviewItems = result.items || [];
+      state.manualReviewTotal = Number(result.total) || 0;
+      const badge = $("#manual-review-nav-count");
+      badge.textContent = new Intl.NumberFormat("en-US").format(state.manualReviewTotal);
+      badge.classList.toggle("hidden", !state.manualReviewTotal);
+    }
+    const currentTotal = historyView ? state.manualReviewHistoryTotal : state.manualReviewTotal;
+    if (!historyView && state.view === "manual-review" && state.manualReviewPage > 0 && currentTotal > previousTotal) {
       state.manualReviewPage = 0;
       void loadManualReview();
       return;
@@ -1605,6 +1791,27 @@ async function loadManualReview() {
     $("#manual-review-list").innerHTML = `<p class="fault-lab-error">Could not load manual review queue: ${escapeHtml(error.message)}</p>`;
     showToast(error.message);
     scheduleManualReviewRefresh();
+  }
+}
+async function updateManualAssessment(caseId, button) {
+  const item = button.closest("[data-manual-history-case]");
+  const riskLevel = item.querySelector("[data-manual-history-risk]").value;
+  const reason = item.querySelector("[data-manual-history-reason]").value.trim();
+  if (!reason) {
+    showToast("Enter a review reason.");
+    return;
+  }
+  button.disabled = true;
+  try {
+    await api(`/cases/manual-review/history/${caseId}`, {
+      method: "PUT",
+      body: JSON.stringify({ risk_level: riskLevel, reason }),
+    });
+    showToast("Manual assessment updated.");
+    await loadManualReview();
+  } catch (error) {
+    showToast(error.message);
+    button.disabled = false;
   }
 }
 async function createManualReviewCase(txnId, button) {
@@ -1625,6 +1832,9 @@ async function createManualReviewCase(txnId, button) {
     state.manualReviewTotal = Math.max(0, state.manualReviewTotal - 1);
     $("#manual-review-nav-count").textContent = new Intl.NumberFormat("en-US").format(state.manualReviewTotal);
     $("#manual-review-nav-count").classList.toggle("hidden", !state.manualReviewTotal);
+    state.manualReviewTab = "history";
+    state.manualReviewPage = 0;
+    void loadManualReview();
     showToast("Review case created. Opening it for assessment.");
     setView("review");
     void openDetail(result.case_id);
@@ -1663,6 +1873,8 @@ function buildFaultLabPayload() {
   } else if (mode === "invalid") {
     const field = $("#fault-lab-invalid-value").value;
     payload[field] = field === "amt" ? -100 : 999;
+  } else if (mode === "leak") {
+    payload.is_fraud = Number($("#fault-lab-leak-value").value);
   } else if (mode === "advanced") {
     const advanced = JSON.parse($("#fault-lab-json").value);
     if (!advanced || typeof advanced !== "object" || Array.isArray(advanced)) {
@@ -1677,6 +1889,7 @@ function renderFaultLabComposer() {
   $("#fault-lab-missing-options").classList.toggle("hidden", mode !== "missing");
   $("#fault-lab-type-options").classList.toggle("hidden", mode !== "type");
   $("#fault-lab-invalid-options").classList.toggle("hidden", mode !== "invalid");
+  $("#fault-lab-leak-options").classList.toggle("hidden", mode !== "leak");
   $("#fault-lab-advanced-options").classList.toggle("hidden", mode !== "advanced");
   try {
     const payload = buildFaultLabPayload();
@@ -1843,7 +2056,7 @@ function applySimulatorState(simulator, broadcast = true) {
   if (state.simulatorError && state.simulatorError !== state.simulatorSyncError) {
     state.simulatorSyncError = state.simulatorError;
   }
-  if (offsetChanged && sampledAt - state.lastSimulatorViewRefresh >= 3000) {
+  if (offsetChanged && state.view !== "brief-reviews" && sampledAt - state.lastSimulatorViewRefresh >= 3000) {
     state.lastSimulatorViewRefresh = sampledAt;
     void loadCurrentView({ forceMonitoring: false });
   }
@@ -1878,12 +2091,8 @@ async function openDetail(caseId, editDecision = false) {
       state.detailRouteActive = true;
     }
     const transaction = Object.entries(item.transaction || {}).map(([key, value]) => `<div class="data-field"><small>${escapeHtml(titleCase(key))}</small><b>${escapeHtml(value)}</b></div>`).join("");
-    const validationErrors = Array.isArray(item.validation_errors) ? item.validation_errors : [];
-    const validationErrorList = validationErrors.length
-      ? `<ul>${validationErrors.map((error) => `<li><b>${escapeHtml(error.field || "Data")}</b>: ${escapeHtml(error.msg || "Invalid value")}</li>`).join("")}</ul>`
-      : `<p>No validation details were recorded.</p>`;
     const validationSection = item.scoring_status !== "SCORED"
-      ? `<section class="detail-section manual-validation-section"><h4>Manual review · transaction was not scored</h4>${validationErrorList}</section>`
+      ? `<section class="detail-section manual-validation-section"><h4>Manual review · transaction was not scored</h4>${renderValidationErrors(item.validation_errors)}</section>`
       : "";
     $("#detail-title").textContent = `Case #${item.run_number ?? item.case_id}`;
     const terminal = ["CLOSED", "DISMISSED", "CONFIRMED_FRAUD", "CONFIRMED_SIMULATED"].includes(item.status);
@@ -1893,10 +2102,21 @@ async function openDetail(caseId, editDecision = false) {
     const reclassifying = editDecision && hasPreviousOutcome &&
       ["CONFIRMED_FRAUD", "DISMISSED"].includes(item.status);
     const decisionLocked = terminal && !reclassifying;
+    const analystReview = state.user?.role === "analyst";
+    const canEscalate = analystReview && !reclassifying && !decisionLocked;
+    const canReturn = state.user?.role === "risk_lead" && item.status === "ESCALATED";
+    const moreInfoAction = analystReview ? "NEEDS_MORE_INFO" : canReturn ? "RETURN" : "";
     const actionHistory = (item.actions || []).map((action) =>
       `<li><b>${escapeHtml(decisionLabel(action.action))}</b><span>${escapeHtml(action.actor)} · ${new Date(action.created_at).toLocaleString(displayLocale())}</span>${action.note ? `<p>${escapeHtml(action.note)}</p>` : ""}</li>`
     ).join("");
-    const actionButtons = `<button class="decision-fraud" data-action="CONFIRMED_FRAUD">Confirm fraud</button><button class="decision-dismiss" data-action="DISMISSED">Dismiss / safe</button><button class="decision-evidence" data-action="INSUFFICIENT_EVIDENCE">Insufficient evidence</button>${reclassifying ? "" : `<button class="decision-escalate" data-action="ESCALATE">Escalate to Risk Lead</button><button class="decision-more" data-action="NEEDS_MORE_INFO">Need more info</button><button class="decision-note" data-action="NOTE">Save note</button>`}`;
+    const actionButtons = `
+      <button class="decision-fraud" data-action="CONFIRMED_FRAUD">Confirm fraud</button>
+      <button class="decision-dismiss" data-action="DISMISSED">Dismiss / safe</button>
+      <button class="decision-evidence" data-action="INSUFFICIENT_EVIDENCE">Insufficient evidence</button>
+      ${canEscalate ? '<button class="decision-escalate" data-action="ESCALATE">Escalate to Risk Lead</button>' : ""}
+      ${reclassifying ? "" : `
+        ${moreInfoAction ? `<button class="decision-more" data-action="${moreInfoAction}">Need more info</button>` : ""}
+        <button class="decision-note" data-action="NOTE">Save note</button>`}`;
     const decisionSection = decisionLocked
       ? `<p class="decision-locked">This case already has a final outcome.</p>`
       : `${reclassifying ? `<p class="section-note reclassification-note">Revising this decision appends a new entry to the audit history.</p>` : ""}<label class="decision-note-label" for="decision-note">Review note <span>(optional)</span></label><textarea id="decision-note" maxlength="2000" placeholder="Add investigation notes or handoff context..."></textarea><div class="decision-actions">${actionButtons}</div>`;
@@ -1914,8 +2134,8 @@ async function openDetail(caseId, editDecision = false) {
           <section class="case-evidence-card risk-signals-card">${window.RiskReview.renderSignals(item)}</section>
           <section class="case-evidence-card decision-card">
             <div class="detail-section decision-section">
-              <h4>${reclassifying ? "Re-evaluate decision" : "Analyst decision / action"}</h4>
-              <p class="section-note">Record the review outcome or send this case to a Risk Lead. Decisions are audited in case history; no payment or account blocking integration is connected.</p>
+              <h4>${reclassifying ? "Re-evaluate decision" : analystReview ? "Analyst decision / action" : "Review decision / action"}</h4>
+              <p class="section-note">Record the review outcome${canEscalate ? " or send this case to a Risk Lead" : ""}. Decisions are audited in case history. Payment or account blocking requires a separate action.</p>
               ${decisionSection}
             </div>
             ${actionHistory ? `<div class="detail-section decision-history-section"><h4>Decision history</h4><ul class="decision-history">${actionHistory}</ul></div>` : ""}
@@ -1942,20 +2162,27 @@ async function openDetail(caseId, editDecision = false) {
 async function actOnCase(action) {
   const note = $("#decision-note")?.value.trim() || "";
   try {
+    const casePath = `/cases/${state.selected.case_id}`;
     const previousOutcome = (state.selected.actions || []).some((entry) =>
       entry.action.startsWith("OUTCOME_")
     );
     if (OUTCOME_ACTIONS.includes(action)) {
-      await api(`/cases/${state.selected.case_id}/outcome`, {
+      await api(`${casePath}/outcome`, {
         method: "PUT",
         body: JSON.stringify({ outcome: action, note: note || null }),
+      });
+    } else if (action === "RETURN") {
+      await api(`${casePath}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ decision: action, note: note || null }),
       });
     } else {
       if (action === "NOTE" && !note) {
         showToast("Nhập nội dung ghi chú trước khi lưu");
         return;
       }
-      await api(`/cases/${state.selected.case_id}/actions`, {
+      const endpoint = action === "NOTE" && state.user?.role === "risk_lead" ? "notes" : "actions";
+      await api(`${casePath}/${endpoint}`, {
         method: "POST",
         body: JSON.stringify({ action, note: note || null }),
       });
@@ -1966,6 +2193,7 @@ async function actOnCase(action) {
       INSUFFICIENT_EVIDENCE: "Đã ghi nhận chưa đủ bằng chứng",
       ESCALATE: "Đã chuyển case lên Risk Lead",
       NEEDS_MORE_INFO: "Đã đánh dấu cần bổ sung thông tin",
+      RETURN: "Đã trả case về Analyst để bổ sung thông tin",
       NOTE: "Đã lưu ghi chú",
     };
     showToast(previousOutcome && OUTCOME_ACTIONS.includes(action)
@@ -2129,12 +2357,19 @@ function logout() {
   localStorage.removeItem(SESSION_TOKEN_KEY);
   state.token = null;
   state.user = null;
+  $("#dashboard-decision-breakdown").innerHTML = "";
   state.faultLabEnabled = false;
   state.faultLabResult = null;
   state.faultLabError = "";
   state.faultLabPreviewTxnId = null;
   state.manualReviewItems = [];
+  state.manualReviewHistoryItems = [];
   state.manualReviewTotal = 0;
+  state.manualReviewHistoryTotal = 0;
+  state.manualReviewTab = "pending";
+  state.briefReviewsUseful = true;
+  $("#brief-reviews-body").innerHTML = "";
+  $("#brief-reviews-useful-count").textContent = $("#brief-reviews-not-useful-count").textContent = "";
   $("#manual-review-nav-count").classList.add("hidden");
   $("#fault-lab-nav").classList.add("hidden");
   $("#fault-injection-controls").classList.add("hidden");
@@ -2192,7 +2427,40 @@ for (const id of ["dashboard-review-link", "dashboard-view-all", "review-nav"]) 
 }
 $("#analytics-nav").addEventListener("click", () => setView("analytics"));
 $("#classifications-nav").addEventListener("click", () => setView("classifications"));
+$("#brief-reviews-nav").addEventListener("click", () => setView("brief-reviews"));
+for (const [id, useful] of [["#brief-reviews-useful", true], ["#brief-reviews-not-useful", false]]) {
+  $(id).addEventListener("click", () => {
+    if (state.briefReviewsUseful === useful) return;
+    state.briefReviewsUseful = useful;
+    state.page = 0;
+    return loadBriefReviews();
+  });
+}
+$("#brief-reviews-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-reviewed-case]");
+  if (button) return openDetail(button.dataset.reviewedCase);
+});
+$("#brief-reviews-prev").addEventListener("click", () => {
+  state.page -= 1;
+  return loadBriefReviews();
+});
+$("#brief-reviews-next").addEventListener("click", () => {
+  state.page += 1;
+  return loadBriefReviews();
+});
 $("#manual-review-nav").addEventListener("click", () => setView("manual-review"));
+$("#manual-review-pending-tab").addEventListener("click", () => {
+  state.manualReviewTab = "pending";
+  state.manualReviewPage = 0;
+  renderManualReview();
+  void loadManualReview();
+});
+$("#manual-review-history-tab").addEventListener("click", () => {
+  state.manualReviewTab = "history";
+  state.manualReviewPage = 0;
+  renderManualReview();
+  void loadManualReview();
+});
 $("#fault-lab-nav").addEventListener("click", () => setView("fault-lab"));
 $("#account-create-form").addEventListener("submit", createAccount);
 $("#accounts-body").addEventListener("click", (event) => {
@@ -2261,6 +2529,7 @@ $("#fault-lab-type-field").addEventListener("change", () => {
 });
 $("#fault-lab-type-value").addEventListener("input", renderFaultLabComposer);
 $("#fault-lab-invalid-value").addEventListener("change", renderFaultLabComposer);
+$("#fault-lab-leak-value").addEventListener("change", renderFaultLabComposer);
 $("#fault-lab-json").addEventListener("input", renderFaultLabComposer);
 renderFaultLabComposer();
 window.addEventListener("popstate", () => {
